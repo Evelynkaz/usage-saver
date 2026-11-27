@@ -498,6 +498,13 @@ export function environmentNotes({ env = {}, settings = [], hb = null, inSession
     const seen = d && d.action === 'respect' ? '; the mod left it alone at this process start' : '';
     add('note', 'capabilities', `${ex.name}=${show(cap)} is yours${cap.value === ex.value ? ' (the value the plugin would set)' : ''}: the plugin never writes over it, so its switch cache.midConvSystem (${ex.value}) is off for that reason${seen}`);
   }
+  // 3b. 0.5.0 (your values win): every switch the mod left alone because you had decided it, with where (names and
+  // sources only, never a value).
+  const stood = Object.entries(decisions).filter(([, d]) => d && d.action === 'respect').map(([n, d]) => `${n} (${typeof d.source === 'string' ? d.source : 'env'})`);
+  if (stood.length) add('note', 'your values', `the plugin stood back for ${stood.join('; ')}: it set nothing there, and a policy rule that asks for it does not override it`);
+  // The window set while the command line could not be read (a plain note on the decision).
+  const unread = decisions.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
+  if (unread && unread.action === 'set' && unread.result === 'set' && typeof unread.note === 'string' && unread.note) add('note', 'your values', `${unread.note}; to fix your own window, use the variable CLAUDE_CODE_AUTO_COMPACT_WINDOW or a settings key: the plugin always sees those`);
   // 4. A global 1h subagent cache TTL (verify P1 re-pricing).
   let ttl = variableSource('CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', env, settings);
   if (!ttl) {
@@ -846,16 +853,19 @@ export function diagnose({ args = parseArgs([]), env = process.env, nowMs = Date
   // 0.5.0 WP7 W4: the code lines (rules.code) of the base cell, and whether the user's own text replaces them.
   {
     let value = null;
+    let forcedOff = false;
     try {
       const res = policy.resolveCell({ cell: policy.makeCell({}, cfgCards), cfg, defaults: r.defaults, explicit: r.explicit, shipped: pol.shipped, overlay: pol.overlay });
       value = res.knobs['rules.code'] ? res.knobs['rules.code'].value : null;
+      forcedOff = !!(res.knobs['rules.code'] && res.knobs['rules.code'].source === 'constraint:safe');
     } catch (e) {
       value = null;
     }
     const facts = rulesLib.CODE_FACTS[value];
     if (!core.leversOn(cfg)) add('ok', 'code lines', `not acting (${cfg.disabled ? 'disabled' : 'profile off'})`);
     else if (cfg.rules && (cfg.rules.textFile || cfg.rules.text)) add(facts ? 'note' : 'ok', 'code lines', 'rules.code has no effect: rules.textFile / rules.text replaces the built-in block', facts ? 'to use the code lines, unset your own text: /usage-saver:profile unset rules.text   (and rules.textFile)' : null);
-    else if (facts) add('ok', 'code lines', `${value} (${facts.lines} lines, ${facts.chars} chars, about ${facts.tokens} tokens), sent with the rules text to main sessions and to agents that write code. They never trim input handling, error handling, security checks, accessibility, tests or anything the task asks for. Off: /usage-saver:profile set rules.code off`);
+    else if (forcedOff) add('ok', 'code lines', 'off (safe mode keeps the code lines off; rules.code is not used there)');
+    else if (facts) add('ok', 'code lines', `${value} (${facts.lines} lines, ${facts.chars} chars, about ${facts.tokens} tokens), sent with the rules text to main sessions and to agents that write code. The notes say that nothing in them trims input handling, error handling, security checks, accessibility, tests or anything the task asks for. Off: /usage-saver:profile set rules.code off`);
     else add('ok', 'code lines', 'off. Three notes that ask for no unrequested code and for what exists before new code; not sent. On: /usage-saver:profile set rules.code min');
   }
   // B7: the compaction instructions (the shipped text, the project keep-file of this folder) and the stub

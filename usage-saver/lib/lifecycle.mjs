@@ -35,7 +35,9 @@ export const SWITCHES = Object.freeze([
     knob: 'window.tokens',
     env: (v) => (Number.isInteger(v) && v >= 100000 && v <= 1000000 ? String(v) : null),
     values: (s) => /^[1-9]\d{5,6}$/.test(s) && Number(s) >= 100000 && Number(s) <= 1000000,
-    settings: ['autoCompactWindow', 'modelSettings.*.autoCompactWindow'],
+    // 0.5.0 (your values win): `autoCompactEnabled: false` is the user turning auto-compaction off (`true` is the default
+    // and no choice); an object entry is { key, when?, noValue? } (`noValue`: the log names the key, never its value)
+    settings: ['autoCompactWindow', 'modelSettings.*.autoCompactWindow', { key: 'autoCompactEnabled', when: (v) => v === false, noValue: true }],
     fixed: false,
     effect: 'auto-compaction fires at the window minus about 33k, for main, subagents and teammates (R2-1); read at every check',
   },
@@ -71,7 +73,7 @@ export const SWITCHES = Object.freeze([
     knob: 'ttl.session',
     env: (v) => (v === '1h' || v === '5m' ? v : null),
     values: (s) => s === '1h' || s === '5m',
-    settings: ['subagentPromptCacheTtl'],
+    settings: ['subagentPromptCacheTtl', { key: 'promptCacheTtl', noValue: true }],
     fixed: true,
     effect: 'the cache TTL of every subagent and teammate request of the process (R2-7; read per request)',
   },
@@ -113,11 +115,29 @@ export const SWITCH_NAMES = Object.freeze(SWITCHES.map((s) => s.name));
 // 2.1.330 binary): set by the user, they count as the user's choice for that switch, which is then left
 // alone (source `env (related): NAME`). The window: a percentage override or auto-compaction off. The
 // subagent TTL: the prompt-cache TTL switches (the TTL variable beats an agent's `experimental.cacheTtl`).
+// 0.5.0 (your values win): the window also by the two "compaction off" variables (`DISABLE_COMPACT`,
+// `CLAUDE_CODE_DISABLE_1M_CONTEXT`), the TTL also by `CLAUDE_CODE_PROMPT_CACHE_TTL` (the user decided the TTL of the
+// process; the plugin's subagent TTL would re-price the user's own compactions and titles too).
 export const RELATED = Object.freeze({
-  CLAUDE_CODE_AUTO_COMPACT_WINDOW: Object.freeze(['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'DISABLE_AUTO_COMPACT']),
-  CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: Object.freeze(['ENABLE_PROMPT_CACHING_1H', 'ENABLE_PROMPT_CACHING_1H_BEDROCK', 'FORCE_PROMPT_CACHING_5M']),
+  CLAUDE_CODE_AUTO_COMPACT_WINDOW: Object.freeze(['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'DISABLE_AUTO_COMPACT', 'DISABLE_COMPACT', 'CLAUDE_CODE_DISABLE_1M_CONTEXT']),
+  CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: Object.freeze(['ENABLE_PROMPT_CACHING_1H', 'ENABLE_PROMPT_CACHING_1H_BEDROCK', 'FORCE_PROMPT_CACHING_5M', 'CLAUDE_CODE_PROMPT_CACHE_TTL']),
 });
 export const RELATED_NAMES = Object.freeze([...new Set(Object.values(RELATED).flat())]);
+// Still respected, but Claude Code deprecated it: the log line says so.
+export const DEPRECATED_RELATED = Object.freeze(['ENABLE_PROMPT_CACHING_1H_BEDROCK']);
+// The names whose value the log never carries (the name and the source are the whole message): the ones added in 0.5.0.
+const NAME_ONLY_RELATED = new Set(['DISABLE_COMPACT', 'CLAUDE_CODE_DISABLE_1M_CONTEXT', 'CLAUDE_CODE_PROMPT_CACHE_TTL']);
+// The variables that mean "off" when set: any value but empty or 0 / false / no / off (the same reading for all three).
+const OFF_VARIABLES = new Set(['DISABLE_AUTO_COMPACT', 'DISABLE_COMPACT', 'CLAUDE_CODE_DISABLE_1M_CONTEXT']);
+const OFF_WORD = /^(0|false|no|off)$/i;
+// Whether `value` of a RELATED variable is the user's choice: an "off" variable by the reading above, every other name
+// as soon as it is set to anything.
+export function relatedIsChoice(name, value) {
+  if (typeof value !== 'string' || value === '') return false;
+  if (!OFF_VARIABLES.has(name)) return true;
+  const t = value.trim();
+  return t !== '' && !OFF_WORD.test(t);
+}
 
 // 0.4.4, report only: the cache-TTL split (the probe runs of this project: CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL unset,
 // ENABLE_PROMPT_CACHING_1H=1, `experimental.cacheTtl: 5m` in one-shot definitions) relies on teammates IGNORING a
@@ -189,7 +209,13 @@ export function envValue(name, v) {
 export function settingsSource(sw, settings) {
   if (!isObj(settings)) return null;
   if (isObj(settings.env) && Object.prototype.hasOwnProperty.call(settings.env, sw.name)) return { source: 'settings env', value: envValue(sw.name, settings.env[sw.name]) };
-  for (const key of sw.settings) {
+  for (const entry of sw.settings) {
+    // a string is a key whose presence is the choice; an object adds a predicate on the value and may keep the value out
+    const key = typeof entry === 'string' ? entry : entry.key;
+    if (typeof entry !== 'string') {
+      if (has(settings, key) && (typeof entry.when !== 'function' || entry.when(settings[key]) === true)) return { source: `settings ${key}`, ...(entry.noValue ? {} : { value: envValue(sw.name, settings[key]) }) };
+      continue;
+    }
     if (!key.includes('*')) {
       if (has(settings, key)) return { source: `settings ${key}`, value: envValue(sw.name, settings[key]) };
       continue;
@@ -229,7 +255,9 @@ const OURS = new Set(['set', 're-set', 'kept']);
 //   lowered       { SWITCH: value } a value this plugin itself put in force for a moment in this process and had
 //                 not put back when the mod reloaded (B9b review F7: the cold cut's window; its marker file says
 //                 so): on a reload that value is the plugin's, and its own session value is set again
-export function decideSwitches({ desired = [], env = {}, settings = null, windowSource = null, prior = null, sessionId = null, related = {}, inherited = {}, lowered = {} }) {
+//   cliWindow     whether `--autocompact` is on the process's command line: true, false (read, not there; the
+//                 default: nothing asked), or UNKNOWN (could not be read: the window in force decides)
+export function decideSwitches({ desired = [], env = {}, settings = null, windowSource = null, prior = null, sessionId = null, related = {}, inherited = {}, lowered = {}, cliWindow = false }) {
   const want = Object.fromEntries(desired.map((d) => [d.name, d]));
   const reload = !!prior && prior.session === sessionId;
   const out = [];
@@ -274,13 +302,13 @@ export function decideSwitches({ desired = [], env = {}, settings = null, window
       else out.push({ ...base, action: 'respect', source: 'env', value: envValue(sw.name, now) });
       continue;
     }
-    const rel = (RELATED[sw.name] || []).filter((n) => related[n] !== undefined && related[n] !== '');
+    const rel = (RELATED[sw.name] || []).filter((n) => related[n] === UNKNOWN || (related[n] !== undefined && relatedIsChoice(n, related[n])));
     if (rel.some((n) => related[n] === UNKNOWN)) {
       out.push({ ...base, action: UNKNOWN, note: `the environment could not be read (${rel.find((n) => related[n] === UNKNOWN)})` });
       continue;
     }
     if (rel.length) {
-      out.push({ ...base, action: 'respect', source: `env (related): ${rel[0]}`, value: envValue(rel[0], related[rel[0]]) });
+      out.push({ ...base, action: 'respect', source: `env (related): ${rel[0]}`, ...(NAME_ONLY_RELATED.has(rel[0]) ? {} : { value: envValue(rel[0], related[rel[0]]) }), ...(DEPRECATED_RELATED.includes(rel[0]) ? { deprecated: true } : {}) });
       continue;
     }
     if (!isObj(settings)) {
@@ -293,6 +321,18 @@ export function decideSwitches({ desired = [], env = {}, settings = null, window
       continue;
     }
     if (sw.name === 'CLAUDE_CODE_AUTO_COMPACT_WINDOW') {
+      // `--autocompact` on the command line of the process (the mod read it): the user's window. A command line that
+      // could not be read may hold one: the window is left alone (never set on a guess).
+      if (cliWindow === true) {
+        out.push({ ...base, action: 'respect', source: 'cli --autocompact' });
+        continue;
+      }
+      // An unreadable command line falls through to the window in force; only when that cannot be read either is the
+      // window left alone.
+      if (cliWindow === UNKNOWN && (windowSource === UNKNOWN || typeof windowSource !== 'string')) {
+        out.push({ ...base, action: UNKNOWN, note: 'neither the command line of this process nor the window in force could be read: a --autocompact value may exist' });
+        continue;
+      }
       if (windowSource === UNKNOWN || (windowSource !== null && typeof windowSource !== 'string')) {
         out.push({ ...base, action: UNKNOWN, note: 'the window in force could not be read' });
         continue;
@@ -303,7 +343,7 @@ export function decideSwitches({ desired = [], env = {}, settings = null, window
         continue;
       }
     }
-    out.push({ ...base, action: 'set', value: d.value, rule: d.rule });
+    out.push({ ...base, action: 'set', value: d.value, rule: d.rule, ...(sw.name === 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' && cliWindow === UNKNOWN ? { note: 'the command line of this process could not be read; the window in force showed no session value (a --autocompact auto would not be seen here)' } : {}) });
   }
   return out;
 }

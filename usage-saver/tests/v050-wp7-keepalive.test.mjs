@@ -439,6 +439,44 @@ test('F3: a compaction the plugin itself skips re-arms the pings; one that ran s
   assert.ok(armed(s).some((x) => x.why === 'compaction-skipped'));
 });
 
+test('N1: an idle already stopped for another reason before a compaction the plugin skips stays stopped with that reason: no re-arm, no ping', async () => {
+  for (const reason of ['gate-timeout', 'no-timer']) {
+    const s = await armedAt({ forkImpl: async () => OK(BIG) });
+    mod.kaStateForTest().idles.get('main').stopped = reason;
+    now = T0 + 54 * M + 300;
+    await s.hooks['session.compact'](s.f.$, Object.freeze({ messages: [], trigger: 'auto' }), async () => ({ skip: 'nothing to do' }));
+    await settle();
+    const idleNow = mod.kaStateForTest().idles.get('main');
+    assert.equal(idleNow.icSeenAt, undefined, `${reason}: the mark is undone`);
+    assert.equal(idleNow.stopped, reason, `${reason}: the earlier stop is restored`);
+    assert.equal(live(s).length, 0, `${reason}: not re-armed`);
+    assert.ok(!armed(s).some((x) => x.why === 'compaction-skipped'), reason);
+    await fireAt(s, T0 + 57 * M);
+    assert.equal(s.f.forks.length, 0, `${reason}: no ping`);
+  }
+  // A second event for an idle that already saw a compaction marks nothing new: a skipped one cannot undo the first.
+  const s = await armedAt({ forkImpl: async () => OK(BIG) });
+  now = T0 + 40 * M;
+  await compact(s, { trigger: 'auto' });
+  await s.hooks['session.compact'](s.f.$, Object.freeze({ messages: [], trigger: 'auto' }), async () => ({ skip: 'nothing to do' }));
+  await settle();
+  assert.equal(typeof mod.kaStateForTest().idles.get('main').icSeenAt, 'number', 'the first compaction still stands');
+  assert.equal(live(s).length, 0);
+});
+
+test('N2: a ping whose idle already saw a compaction spends no day claim and writes no fork window', async () => {
+  const s = await armedAt({ forkImpl: async () => OK(BIG) });
+  const idle = mod.kaStateForTest().idles.get('main');
+  // The mark lands in the gap the gate cannot see (older than the idle's end for the gate, set for the ping).
+  idle.icSeenAt = idle.endAt - 1;
+  await fireAt(s, T0 + 57 * M);
+  assert.equal(s.f.forks.length, 0, 'no fork');
+  assert.deepEqual(Object.keys(s.f.written).filter((k) => /\.claim$|ka-forks\.json$/.test(k)), [], 'no day claim, no fork window');
+  assert.equal(idle.pings.length, 0);
+  assert.equal(mod.kaStateForTest().totals.pings, 0);
+  assert.ok(kaEvents(s).some((x) => x.action === 'stop' && x.reason === 'idle-compaction'));
+});
+
 test('F4: a compaction that lands after the gate said ok but before the fork call sends no ping (the slot is released)', async () => {
   let s;
   let fired = false;

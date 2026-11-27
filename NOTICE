@@ -14,7 +14,7 @@ Used, as ideas and short rule wording rewritten in our own words:
   skills/ponytail/SKILL.md: build only what the task asks; use what the codebase has, then the
   standard library or a platform feature, then an installed dependency, and add no dependency for
   a few lines; name what was left out in one line.
-Not taken: the persona, the levels, the "one line" and "minimum code" steps, the test rule, the reply
+Not taken: the persona, the levels, the Band, the "one line" and "minimum code" steps, the test rule, the reply
 footer, the shortcut comment, the codebase map. The floor is wider than ponytail's: it names
 everyday bad input, after the independent benchmark reported in ponytail issue #236 (KuldeepB19).
 No ponytail file or code is reproduced; a few short phrases of its ruleset are shared.

@@ -328,7 +328,11 @@ export function sumLevers(rows, groupKey) {
     if (r.usdNet === null) t.unpriced++;
     for (const f of ['usdAdded', 'usdSaved', 'usdCounter', 'usdNet']) t[f] += Number(r[f]) || 0;
   }
-  return [...m.values()].map((t) => ({ ...t, tokensAdded: Math.round(t.tokensAdded), tokensKeptOut: Math.round(t.tokensKeptOut), usdAdded: round(t.usdAdded, 6), usdSaved: round(t.usdSaved, 6), usdCounter: round(t.usdCounter, 6), usdNet: round(t.usdNet, 6) }));
+  // A group in which every event is unpriced has no dollar figure: null in all four (never 0). Tokens are still counted.
+  return [...m.values()].map((t) => {
+    const none = t.unpriced > 0 && t.unpriced === t.events;
+    return { ...t, tokensAdded: Math.round(t.tokensAdded), tokensKeptOut: Math.round(t.tokensKeptOut), usdAdded: none ? null : round(t.usdAdded, 6), usdSaved: none ? null : round(t.usdSaved, 6), usdCounter: none ? null : round(t.usdCounter, 6), usdNet: none ? null : round(t.usdNet, 6) };
+  });
 }
 
 // ---------------------------------------------------------------- grouping helpers

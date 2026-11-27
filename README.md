@@ -13,19 +13,40 @@ with Claude Code 2.1.332; the plugin's compatibility table lists Claude Code 2.1
 version each part checks itself the first time it acts.
 
 **Status: in active development toward 0.5.0.** This repository holds a working development build.
-- **New since the first push** (each described in [section 3](#3-how-it-works)): tool deferral in `claude -p` runs
-  too; three short lines about writing code in the rules text; the short rules text for every `claude -p` main
-  session; a keep-alive that makes way for Claude Code's own idle compaction and refuses its ping's tool calls
-  itself as well; dollar figures priced by each request's prompt size; a smaller command list for the model.
 - **Measured:** the savings in the table below and in [section 6](#6-the-numbers-in-full), the session switches,
   the tool deferral of interactive sessions and (on Haiku) of `claude -p` runs, the keep-alive on one idle break,
   the refusal of the ping's tool calls, the code lines (for harm, not for gain), the short rules text for headless
-  Fable, and the learned model card. Each figure says how it was measured and on which build.
+  Fable, the learned model card, and how Claude Code reports a compaction window you set. Each figure says how it
+  was measured and on which build.
 - **In this build but not measured on its own here:** compaction instructions and re-attach, stub compaction, the
   cold cut, the agent advice, parallel subagents in the foreground, the keep-alive's later first ping where idle
-  compaction may act (covered by the plugin's own tests, not by a live session), the smaller command list.
+  compaction may act (covered by the plugin's own tests, not by a live session), the smaller command list, the
+  price-step notice.
 - **Still being built and reviewed, not in this build:** everything in
   [section 4](#4-planned-for-050-not-in-this-build-yet). Names, defaults and numbers there can still change.
+
+**Changes in this build** (against the previous development build):
+- **A notice when a session gets dearer per token.** Some models charge more for every request whose prompt is above
+  a size (Haiku 5.5: five times as much above 100,000 prompt tokens). When a session's requests have gone above that
+  step and it has cost a noticeable extra, one line on Claude Code's status line says so and how much; nothing is
+  sent to the model. Interactive sessions only ([3.13](#313-a-notice-on-the-status-line-the-price-step)).
+- **A fuller "without the plugin" estimate.** `/usage-saver:stats --vs-off` now prices every request at the rate for
+  its own prompt size, replays each conversation at its own model's window, and estimates the cost of a compaction's
+  summary in a new way, with its range ([3.12](#312-statistics-the-doctor-and-the-audit)). Its figures for the same
+  records can differ from the previous build's.
+- **More of your own settings are respected:** `DISABLE_COMPACT`, `CLAUDE_CODE_DISABLE_1M_CONTEXT`,
+  `autoCompactEnabled: false`, the `--autocompact` flag, an agent definition's own `autoCompactWindow`, and the main
+  conversation's cache lifetime (`CLAUDE_CODE_PROMPT_CACHE_TTL`, `promptCacheTtl`). The doctor lists every setting
+  the plugin stood back for ([3.14](#314-your-own-settings-win)).
+- **`DISABLE_AUTO_COMPACT=0`** (also `false`, `no`, `off`) now counts as not set, the way Claude Code reads it
+  (compaction stays on). Under `strong` or a window rule of yours, the plugin's window now applies there.
+- **Code lines by agent name:** agents whose type says they build (for example `implement`, `fixer`, `builder`,
+  `engineer`, `developer`, `coder`) keep the code lines even when the name also holds a word like `plan` or
+  `review`; `audit`, `architect` and `analyst` agents now get none ([3.1](#31-rules-text)).
+- **Smaller fixes:** under `strong`, a `rules.strongLines` list you set yourself keeps its line on scope next to the
+  code lines; `/usage-saver:profile cell --model <id>` prints four lines on what the plugin knows about that model;
+  one of the plugin's tests now fails on any shipped code or rule that newly branches on a model family's name
+  (the few allowed places are listed in [2](#2-what-it-never-does)).
 
 ## What you get
 
@@ -47,8 +68,11 @@ measured on version 0.4.6, the unpublished build this one grew from (the parts t
 this build); the headless column on an earlier 0.5.0 development build with the same default profile. Read
 [The numbers in full](#6-the-numbers-in-full) before you rely on them: a large share of the result (on some models
 most of it) comes from one task that reads a large document, the sessions are short, and long sessions were not
-measured. The table predates the changes listed as new in the status block above and does not include them; those
-that were measured have their own figures in [6.5](#65-levers-added-since-the-first-push).
+measured. The table predates the later changes of the default profile (tool deferral in `claude -p` runs, the code
+lines, the short rules text in `claude -p`, the keep-alive's way with idle compaction) and does not include them;
+those that were measured have their own figures in [6.5](#65-levers-measured-on-their-own). The changes of this
+build are mostly in what the plugin reports and which of your settings it respects; the new notice adds no request
+and no token.
 
 ## Contents
 
@@ -169,12 +193,16 @@ These are promises. A change that breaks one is not accepted into the plugin, wh
 - **Every hook fails open.** On any error, timeout or unexpected answer, the original call, result or request goes
   through unchanged and an error is recorded. A part that keeps failing switches itself off (the doctor shows it).
 - **Your own values win.** A value you set (an environment variable, a Claude Code setting, a command-line flag, a
-  slash command such as `/autocompact`, your config or your policy file) is never overridden; the plugin records
-  that it respected it. This covers, among others, the compaction window (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
-  `autoCompactWindow`, `/autocompact`, `--autocompact`, `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, `DISABLE_AUTO_COMPACT`),
-  the cache lifetime of subagents (`CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL`, `subagentPromptCacheTtl`,
-  `ENABLE_PROMPT_CACHING_1H`, `FORCE_PROMPT_CACHING_5M`), the 1M context (`CLAUDE_CODE_DISABLE_1M_CONTEXT`) and the
-  background request settings.
+  slash command such as `/autocompact`, an agent definition, your config or your policy file) is not overridden;
+  the plugin records that it respected it, and the doctor lists it. This covers the compaction window
+  (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `autoCompactWindow`, `modelSettings.<model>.autoCompactWindow`,
+  `autoCompactEnabled: false`, `/autocompact`, `--autocompact`, `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`,
+  `DISABLE_AUTO_COMPACT`, `DISABLE_COMPACT`, `CLAUDE_CODE_DISABLE_1M_CONTEXT`, an agent definition's own
+  `autoCompactWindow`), the cache lifetime (`CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL`, `subagentPromptCacheTtl`,
+  `CLAUDE_CODE_PROMPT_CACHE_TTL`, `promptCacheTtl`, `ENABLE_PROMPT_CACHING_1H`, `ENABLE_PROMPT_CACHING_1H_BEDROCK`,
+  `FORCE_PROMPT_CACHING_5M`) and the background request settings. The known gaps (one `--autocompact` form on macOS
+  and Windows, a `/autocompact` run during a session, agents the plugin cannot see, an agent definition's cache
+  lifetime) are in [3.14](#314-your-own-settings-win).
 - **It never writes your settings, agent or skill files.** Its switches live only in the environment of the running
   Claude Code process.
 - **It never starts, stops or wakes an agent**, and it makes no model request of its own except the keep-alive ping.
@@ -186,8 +214,14 @@ These are promises. A change that breaks one is not accepted into the plugin, wh
   re-attach after a compaction. Details in [8](#what-does-it-record-and-where).
 - **It never trims source code.** A command that shows code, git diffs, recursive searches and whole-file reads of
   source files pass whole.
-- **It never switches a part off because it does not recognise a model's name.** Decisions rest on what the session
-  shows (Claude Code's window and compaction point, each request's token counts, Claude Code's own cost figure).
+- **No part that is on by default acts on a model's name.** Decisions rest on what the session shows (Claude Code's
+  window and compaction point, each request's token counts, Claude Code's own cost figure); a model the plugin does
+  not know gets every general part. Model names appear in its starting tables of prices and windows (which what it
+  learns replaces), in the list of models that stub compaction was tested on, in the texts and examples of its
+  reports, and in one option of the optional `hunter` pack: that pack is off by default, and when you turn it on it
+  sends its text to agents whose model matches a pattern (`rules.packs.hunter.modelRegex`, which you can change).
+  One of the plugin's tests fails on any other code or shipped rule that branches on a model family's name. (Your
+  own policy rules may name a model.)
 
 ## 3. How it works
 
@@ -230,14 +264,16 @@ the reply what was left out (unrequested features, options, abstractions, code k
 exists before writing something new (the project's own helpers, then the standard library or a built-in feature of
 the platform, then a dependency that is already installed; no new dependency for a few lines); and none of this
 trims the handling of bad, missing or empty input, error handling, security checks, accessibility, tests, or
-anything else the task asks for. Agents that only read, plan or check get no code lines (agent types whose name
-contains explore, plan, review, verif, critic, research, guide or search, such as Claude Code's own Explore and
-Plan agents), and neither does an agent that gets the hunter pack's text. The lines are adapted from the public MIT
+anything else the task asks for. Agents that only read, plan or check get no code lines: agents whose type contains
+explore, plan, review, verif, critic, research, guide, search, audit, architect or analyst (for a teammate, its
+name), such as Claude Code's own Explore and Plan agents. An agent whose type also says it builds keeps them: one
+that contains implement, execut, fixer, builder, engineer, developer or coder (for example `plan-executor` or
+`review-fixer`). An agent that gets the hunter pack's text gets none. The lines are adapted from the public MIT
 plugin ponytail ([10](#10-credits-and-licence)).
 
-**How large the block is** (characters, from the code; the first push's build against this one):
+**How large the block is** (characters, from the code; the first development build against this one):
 
-| Conversation | First push | This build |
+| Conversation | First development build | This build |
 |---|---|---|
 | Default profile, interactive main session: Fable / Mythos | 1,296 | 1,778 |
 | Default profile, interactive main session: other models | 546 | 1,028 |
@@ -273,7 +309,7 @@ output and smaller later requests.
   comparison was not decided (0.964, 0.894–1.036, 3 sessions per arm), so interactive sessions keep the long block.
 - The code lines: **no harm measured** on six small coding tasks: against the plugin without them the cost stayed
   within the noise on four models in `claude -p` runs and on two models in interactive sessions, and every task
-  check passed but one run, which passed on repeat ([6.5](#65-levers-added-since-the-first-push)). They add 141
+  check passed but one run, which passed on repeat ([6.5](#65-levers-measured-on-their-own)). They add 141
   tokens to the block (measured on the first request in the live test). Like the rest of the block, those tokens
   are written to the cache once per session and then read from it on every later request, at the cache-read price.
   **Their gain is not measured:** none
@@ -283,7 +319,7 @@ output and smaller later requests.
   Sonnet 5. This plugin's three lines are a subset of that text, so expect less: about 2% (0–10%) on sessions that
   build new code, nothing on bug fixes, and a small cost on work that writes no code (the text itself, about 0.2 to
   0.7% of a session) (estimates).
-- The first request: on the build of the first push, the plugin's own text on the first request (this block and its
+- The first request: on an earlier development build, the plugin's own text on the first request (this block and its
   command list) cost 295 to 569 tokens, depending on the model (measured). In this build the code lines add 141
   tokens, the short block in `claude -p` saves 212 tokens on Fable (both measured), and the shorter command list
   saves a little more (not measured).
@@ -295,8 +331,10 @@ may name in one line what it left out.
 `/usage-saver:profile set rules.code off` removes only the code lines (`rules.code` takes `off` or `min`). `rules.text`
 or `rules.textFile` replace the block, code lines included, with your own; `rules.code` then has no effect, and
 `/usage-saver:profile` says so. Your own `rules.level`, `rules.code`, `rules.text` or `rules.textFile` wins over the
-profile. To give Fable and Mythos the long block in `claude -p` runs again:
-`/usage-saver:profile set-cell --class r025 --kind main-headless rules.level=full`.
+profile; under `safe` the code lines stay off whatever you set, and the doctor's `code lines` row says so. Under
+`strong`, the code lines take the place of the `strong` block's line on scope; a `rules.strongLines` list you set
+yourself is sent as you wrote it, scope line included. To give Fable and Mythos the long block in `claude -p` runs
+again: `/usage-saver:profile set-cell --class r025 --kind main-headless rules.level=full`.
 
 ### 3.2 Long command output: saved to a file, noise folded
 
@@ -340,7 +378,7 @@ outline JSON too.
 ### 3.4 Session switches
 
 **What it does.** When a session starts, the plugin sets a few Claude Code environment variables for that process,
-unless you set them yourself:
+unless you set them yourself (by any of the routes in [3.14](#314-your-own-settings-win)):
 
 | Variable | Value | What changes |
 |---|---|---|
@@ -381,7 +419,7 @@ session keeps its full list.
 - Measured (`claude -p`, Haiku 5.5, six tasks, 18 runs per arm, against the plugin without the headless deferral):
   4,384 fewer prompt tokens on every request; cost 0.947 (0.916–0.980); 18 of 18 task checks passed; the model
   never needed tool search. On Sonnet, Opus and Fable only a version that deferred one tool more was measured: its
-  effect was inside the noise ([6.5](#65-levers-added-since-the-first-push)). No task needed a deferred tool, so the
+  effect was inside the noise ([6.5](#65-levers-measured-on-their-own)). No task needed a deferred tool, so the
   cost of finding one through tool search is not measured.
 - The agents' shorter skill list was not measured in the tests cited here (they ran no subagents).
 
@@ -510,7 +548,7 @@ that point, never below 100,000), unless `idleCompaction` is `false` in your set
 - Everywhere else (idle compaction switched off, or a smaller context) the ping comes at about 54 minutes, as
   before.
 
-In the build of the first push both acted at 54 minutes; on a break of about 108 minutes the second ping then read
+In the first development build both acted at 54 minutes; on a break of about 108 minutes the second ping then read
 the compacted conversation, counted that as a cache miss and switched the keep-alive off (seen once in a test). In
 this build the plugin's own tests cover that case: no ping, no miss, nothing switched off. It has not been re-run
 in a live session. The plugin does not change your `idleCompaction` setting.
@@ -554,16 +592,23 @@ does not know (a gateway or another vendor) gets no price class and no keep-aliv
 `models.<id>: {"class": "r05"}` and `stats.pricesPerMTok.<id>` in your config win over what the plugin learned.
 Fast-mode prices are not modelled. Haiku 5.5 costs 5 times as much for a request above 100,000 prompt tokens
 (measured: the step lies between 99,108 and 100,765); the plugin prices such requests at the higher rate
-([3.12](#312-statistics-the-doctor-and-the-audit)).
+([3.12](#312-statistics-the-doctor-and-the-audit)) and can tell you when a session runs above it
+([3.13](#313-a-notice-on-the-status-line-the-price-step)).
+
+**See what it knows.** `/usage-saver:profile cell --model <id>` prints, after the settings of that cell, four lines on
+the model: its id and where the id came from (for example an alias), its class and window; its learned card and
+whether Claude Code knew the model; its price per million tokens with the price above a prompt-size step and where
+the prices came from; and the gates (stub compaction, the keep-alive's price check, the window the profile asks for).
 
 ### 3.12 Statistics, the doctor and the audit
 
 - `/usage-saver:stats`: what a session (or every session since a date: `--since 7d`) cost and what each lever did;
   `--by-agent`, `--by-cell`, `--by-model`, `--levers`, `--json`. `--vs-off` gives an estimate of the bill without
-  the plugin, with a range, from a replay of your own usage numbers. A lever that did nothing in your sessions shows 0
-  there.
+  the plugin, with a range, from a replay of your own usage numbers (below). A lever that did nothing in your
+  sessions shows 0 there.
 - `/usage-saver:doctor`: the health table. RED only for a broken install or a broken promise; each problem has a fix
-  line. `reset <component>` clears a part that switched itself off.
+  line. `reset <component>` clears a part that switched itself off. A `your values` row lists the settings of yours
+  the plugin stood back for ([3.14](#314-your-own-settings-win)).
 - `/usage-saver:audit`: one session: what its start prompt was made of, the window and cache lifetime in force, a
   5-minute against 1-hour replay of its agents, and advice with the data line behind it.
 
@@ -571,15 +616,137 @@ All three read only local files. Dollar figures are estimates at list prices.
 
 **Prices by prompt size.** Every dollar figure prices each request at the rate that applies to its own prompt size:
 for Haiku 5.5 every part of a request (input, output, cache write and cache read) costs five times as much above
-100,000 prompt tokens. This holds for the statistics, the audit, the agent table and the keep-alive's cost check.
-The `--vs-off` estimate does not apply it yet (a fix is planned): for Haiku 5.5 requests above 100,000 prompt tokens
-its replay still uses the lower rate. A request whose model has no price yet is named in a note ("price not learned
-yet (…): their cost is left out of the dollar figures") and left out of the dollar figures; it is never shown as
-$0, and a table row with no priced request shows `n/a`. When Claude Code's own running cost figure was recorded for
-every session shown, the totals line ends with "Claude Code's estimate $…" next to the plugin's own "est $… list
-price".
+100,000 prompt tokens. This holds for the statistics, the `--vs-off` estimate, the audit, the agent table, the
+keep-alive's cost check and the price-step notice. A request whose model has no price yet is named in a note ("price
+not learned yet (…): their cost is left out of the dollar figures") and left out of the dollar figures; it is never
+shown as $0, and a table row with no priced request shows `n/a`. When Claude Code's own running cost figure was
+recorded for every session shown, the totals line ends with "Claude Code's estimate $…" next to the plugin's own
+"est $… list price".
 
-### 3.13 Examined and not built
+**The `--vs-off` estimate.** It replays the token counts of your sessions twice, once with the plugin as it acted and
+once without it, and prints both, the saving and its range, then the assumptions behind them. It first compares the
+replay with the plugin against the actual bill: when a session is more than 3% off, it gives no estimate, because the
+replay does not fit that session. In this build:
+- every request is priced at the rate for its own prompt size in both replays, the summary request of a compaction
+  and the requests after it included;
+- each conversation (the main session, each subagent) is replayed at its own model's window: the one Claude Code
+  reported for that model, else the plugin's shipped table, else 1,000,000 marked "assumed" with the reason.
+  `--off-window <tokens>` sets the window of the replay without the plugin for sessions that recorded none (capped
+  at each model's own window);
+- a compaction's summary request costs the context read from the cache, about 7,300 more input tokens and the
+  summary's output. The central size of that output comes from a fit on 127 real compaction boundaries, with an
+  allowance for thinking tokens; the range runs from a smaller fit with no thinking to a large fixed summary at any
+  size. How large a summary is billed on a model that thinks a lot is the least certain part of the estimate;
+- a session that switched model part-way is replayed at the model of its first request, and a model with no price
+  is left out and named.
+
+It is an estimate, not a measurement: the replay with the plugin is checked against your bill; the replay without
+it cannot be checked against anything.
+
+### 3.13 A notice on the status line: the price step
+
+**What it does.** Some models charge more for a request whose prompt is above a size: Haiku 5.5 costs five times as
+much for every part of a request above 100,000 prompt tokens (measured, [3.11](#311-any-model-the-learned-model-card)).
+In an interactive session whose requests have gone above such a step, the plugin can put one line on Claude Code's
+status line:
+
+```
+usage-saver: this session's requests are above <model>'s price step (<N>k prompt tokens): they cost <F>x, about
+$<X> more than below it so far (an estimate). /compact usually brings the context under it.
+```
+
+**When it acts.** From the first request of the main conversation above the model's step, the plugin adds up what
+each such request cost over the price below the step (each kind of token at its own rate, list prices, from the
+session's own token counts). The line goes up once that sum reaches the larger of $0.50 and 5% of the session's
+cost so far (Claude Code's own cost figure where it has one). At most once per session; your next prompt clears
+it. Subagents' requests count toward the session's cost, never toward the sum. The step comes from the price entry
+the plugin uses for the model: your own `longPrompt` entry ([7.2](#72-settings-you-are-likely-to-touch)), a step it
+learned, or its shipped table (there, only Haiku 5.5 has one). A model with no known step or no price gets no line.
+
+**What it never does.** The line is never sent to the model: no message, no request, no token. It never appears in
+`claude -p` runs, under `safe` or with the plugin off. A status line set by a plugin while a session sat idle added
+no request in a test (2 sessions). The figure is never counted as a saving.
+
+**If you do nothing.** A `/compact` you run while the notice is pending counts as followed. If the third request of
+the main conversation after your next prompt is still above the step and you did not compact, the notice counts as
+ignored (the requests of the turn that raised it do not count). After three ignores in a row it sleeps for 30 days.
+If the context falls under the step without a `/compact` of yours, neither counts. The counts are kept in
+`hints/state.json` in the data folder (ids, counts and times only).
+
+**Effect.** Not measured: neither how often people compact after it nor what that saves. The dollar figure is an
+estimate at list prices.
+
+**Turn it off.** `/usage-saver:profile set hints.enabled false`. In `config.json`, `hints.off` lists notices to skip
+(`["price-step"]`); `hints.minUsd` (0.5), `hints.minShare` (0.05), `hints.ignoreLimit` (3) and `hints.sleepDays` (30)
+set the threshold, the ignores before it sleeps and the length of the sleep. `/usage-saver:profile` shows a `hints:`
+line with the values in force.
+
+### 3.14 Your own settings win
+
+**What it does.** Before it sets any of its switches ([3.4](#34-session-switches)), the plugin checks whether you
+decided that thing yourself, by any route Claude Code reads. If you did, it sets nothing there, whatever the profile
+or a policy rule asks, and records where your value came from (names and places, never the value).
+`/usage-saver:profile` shows such a switch as `yours (<where>): left alone`; the doctor lists them in its `your
+values` row.
+
+| The plugin's switch | What counts as your choice |
+|---|---|
+| Compaction window `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (set only under `strong` or a window rule of yours) | the variable itself; `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`; `DISABLE_AUTO_COMPACT`, `DISABLE_COMPACT` or `CLAUDE_CODE_DISABLE_1M_CONTEXT` set to anything but empty, `0`, `false`, `no` or `off`; the settings `autoCompactWindow`, `modelSettings.<model>.autoCompactWindow` and `autoCompactEnabled: false`; `--autocompact` on the command line; a window set with `/autocompact`; for one subagent, its definition's own `autoCompactWindow` (below) |
+| Subagents' cache lifetime `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` | the variable itself; the setting `subagentPromptCacheTtl`; the main conversation's lifetime (`CLAUDE_CODE_PROMPT_CACHE_TTL`, the setting `promptCacheTtl`); `ENABLE_PROMPT_CACHING_1H`, `FORCE_PROMPT_CACHING_5M`, and `ENABLE_PROMPT_CACHING_1H_BEDROCK` (deprecated by Claude Code, still respected) |
+| Prompt suggestions, away recap, countdown, progress summaries | the variable itself, in your shell or in the `env` block of your settings; the settings `promptSuggestionEnabled`, `awaySummaryEnabled`, `totalTokensReminder` |
+
+A variable set in the `env` block of your settings counts like one set in your shell, for every switch.
+
+**How `--autocompact` is seen.** On Linux the plugin reads the command line of the Claude Code process. Where it
+cannot (macOS and Windows offer no such file, or the read fails), it goes by Claude Code's own report of the window
+in force at session start: a window from a settings key, the variable or a number given to `--autocompact` shows
+there as set, and the plugin leaves it. When that report cannot be read either, the plugin sets no window.
+`/autocompact` saves its window in your settings (`modelSettings.<model>.autoCompactWindow`, per Claude Code's
+documentation), where the plugin finds it at the next session start. Within a session in which the plugin has already
+set its window, Claude Code lets that variable win over a `/autocompact` you run (also per the documentation; not
+tested).
+
+**The one known miss.** `--autocompact auto` shows in that report the same as nothing set. So on a host where the
+command line cannot be read (macOS, Windows), `strong` or a window rule of yours sets its window over your
+`--autocompact auto`; `/usage-saver:profile` and the doctor say when this happened. The way out: put your choice in
+the variable `CLAUDE_CODE_AUTO_COMPACT_WINDOW` or in a settings key such as `autoCompactWindow`, which the plugin
+always sees, or use `standard`, which sets no window.
+
+**An agent's own window.** Where the plugin sets a window, the whole Claude Code process has that one compaction
+point, and the plugin holds back the automatic compaction of a subagent whose cell asks for a larger window (for
+example one on a model of another price class) until it reaches that window. A subagent definition with its own
+`autoCompactWindow` (in `~/.claude/agents/<type>.md` or `<project>/.claude/agents/<type>.md`) replaces the cell's
+value for its agents; the plugin reads it as Claude Code does (a plain number of at least 100,000) and records that
+it respected it. A value Claude Code does not read has no effect, and the plugin says so once per agent type. A
+teammate is never held back: Claude Code compacts it at the lower of the process window and its own. **Limit:** for
+an agent that comes from another plugin, from inline `--agents` JSON or from managed settings, the plugin cannot see
+the agent's own `autoCompactWindow`, so a lower value set there is not respected: the plugin holds that agent's
+compaction back until its cell's window, as for any subagent (for a plugin's agent it says so once per agent type).
+
+**One exception: an agent definition's cache lifetime.** When the plugin sets the subagents' cache lifetime
+(interactive sessions with agent teams on, [3.4](#34-session-switches)), that variable takes precedence over an agent
+definition's own `experimental.cacheTtl`, by Claude Code's order; the plugin does not check for it and does not log
+it. To keep a definition's own lifetime, set `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` or `subagentPromptCacheTtl`
+yourself.
+
+**Changed in this build.** `DISABLE_AUTO_COMPACT=0` (also `false`, `no`, `off`) used to count as your choice; it now
+counts as not set, because Claude Code reads these values as "compaction stays on" (measured, below). If you set it
+that way and use `strong` or a window rule, the plugin's window now applies. Any other value counts as your choice,
+even one Claude Code reads as on (such as `2`): then the plugin only leaves a saving unused.
+
+**Measured** (Claude Code 2.1.332, Linux, Haiku 5.5, `claude -p`, 2 runs per case unless marked): Claude Code
+reported a number given to `--autocompact` like a settings key (four more forms, 1 run each) and
+`--autocompact auto` like nothing set. A window variable that a plugin sets at session start won over
+`--autocompact`, so the check above is needed. With the command line made unreadable in a test copy of the plugin
+under `strong`, a number given to `--autocompact` was left alone, and without the flag the window was set.
+`DISABLE_AUTO_COMPACT` set to `0` left compaction on, and so did `false`, `no`, `off` and `2` (1 run each); `1`
+turned it off, and so did `true` and `yes` (1 run each). **Not tested:** interactive sessions, macOS and Windows
+themselves (a code change stood in for them), 200K-context models, an `/autocompact` run during a session, managed
+settings as the source.
+
+**Turn it off.** Nothing to switch: to let the plugin set one of its switches, remove your own value.
+
+### 3.15 Examined and not built
 
 - **A ping during a long tool call** (to keep a 5-minute cache warm): in tests the ping went for the pending command
   in 7 of 8 Haiku runs (refused, then paid 583–822 output tokens for it); the saving was seen in one run only. Not
@@ -607,32 +774,31 @@ price".
 None of this is in the code of this build. Each item is being built or reviewed; names, defaults and numbers can
 change before the release.
 
-- **A cache-lifetime choice for `claude -p` runs** (default: unchanged). A 5-minute cache for headless runs, measured
-  against the default profile: 28.8% (Haiku), 31.0% (Sonnet), 29.4% (Opus) and 32.6% (Fable) cheaper when runs follow
-  each other within 5 minutes; 4.4% dearer on Sonnet (1.017–1.070) with more than 5 minutes between runs. So it would
-  stay off by default.
+- **A cache-lifetime choice for the main conversation** (`keep`, `5m`, `1h` or `auto`; default: unchanged). `auto`
+  would pick a 5-minute cache for `claude -p` runs only when the recent runs came back to back. A 5-minute cache for
+  headless runs, measured against the default profile: 28.8% (Haiku), 31.0% (Sonnet), 29.4% (Opus) and 32.6% (Fable)
+  cheaper when runs follow each other within 5 minutes; 4.4% dearer on Sonnet (1.017–1.070) with more than 5 minutes
+  between runs. So it would stay off by default.
 - **Advice from your own records.** Doctor, audit and stats rows that show where your sessions lose money (for
   example idle compaction switched off, a cache lifetime that does not fit how you pause, the size of your session
   start), shown as an opportunity and never counted as a saving. For sizes, see the long-session estimates in
   [6.4](#64-long-sessions-and-idle-breaks).
-- **Two short notices in the status line** (interactive only). One when your cache has expired while you were away
-  and compacting first would be cheaper at once: a line set while idle added no request in a test (2 sessions), and
-  under about 130,000 tokens of context a `/compact` after the cache expired costs more than it saves (estimate,
-  arithmetic). One when a session crosses a model's price step (for example Haiku 5.5 above 100,000 prompt tokens).
+- **A second status-line notice** (interactive only), beside the price-step notice of
+  [3.13](#313-a-notice-on-the-status-line-the-price-step): one line when you come back to a session whose cache has
+  expired while you were away and compacting first would be cheaper at once. Under about 130,000 tokens of context a
+  `/compact` after the cache expired costs more than it saves (estimate, arithmetic), so it would not show there.
 - **A skill-list budget for the main session** (off by default). Measured on one setup with 33 skills: 1,124 / 2,519
   / 3,776 fewer tokens on the first request at 16,000 / 12,000 / 8,000 characters, every skill name kept. Whether the
   model still picks the right skill is not measured.
 - **A price-step guard in `strong`:** keep a compaction's summary request under a model's price step. Not measured.
-- **Prices by prompt size in the `--vs-off` estimate**, as the rest of the statistics already do
-  ([3.12](#312-statistics-the-doctor-and-the-audit)).
 
 ## 5. Profiles and the optional hunter pack
 
 | Profile | What it is |
 |---|---|
-| `standard` (default) | Every lever of section 3 that does not move the compaction point and is not opt-in: rules text with the code lines, output shaping and outline, the session switches, tool deferral (interactive and `claude -p`), the agents' names-only skill list, parallel subagents in the foreground, compaction instructions and re-attach, the agent ledger with its advice, refuse-once for agents that declared a handoff file, keep-alive. |
-| `strong` (opt-in) | `standard`, plus: an earlier compaction point (the window: 433,000 tokens; 333,000 for `r10` models), the `full` rules text for every model of a known class and a `strong` one for Fable and Mythos at `xhigh` / `max` effort (where the code lines take the place of its line on scope), tighter output shaping for all agents, the cold cut, removal of optional tools an agent shows no need of, refuse-once for every large agent whose cache expired, handoff notes to long-running agents at 250,000 and 400,000 tokens (Opus and Sonnet 5.5: 250,000 and 300,000), a note when an agent's prompt names large files. |
-| `safe` | `standard`'s simplest parts only: rules text (without the code lines), output shaping and outline, the background switches, records. Nothing that answers a compaction, changes the tool list or a tool call, gives advice or pings. |
+| `standard` (default) | Every lever of section 3 that does not move the compaction point and is not opt-in: rules text with the code lines, output shaping and outline, the session switches, tool deferral (interactive and `claude -p`), the agents' names-only skill list, parallel subagents in the foreground, compaction instructions and re-attach, the agent ledger with its advice, refuse-once for agents that declared a handoff file, keep-alive, the price-step notice. |
+| `strong` (opt-in) | `standard`, plus: an earlier compaction point (the window: 433,000 tokens; 333,000 for `r10` models), the `full` rules text for every model of a known class and a `strong` one for Fable and Mythos at `xhigh` / `max` effort (where the code lines take the place of its line on scope, unless you set `rules.strongLines` yourself), tighter output shaping for all agents, the cold cut, removal of optional tools an agent shows no need of, refuse-once for every large agent whose cache expired, handoff notes to long-running agents at 250,000 and 400,000 tokens (Opus and Sonnet 5.5: 250,000 and 300,000), a note when an agent's prompt names large files. |
+| `safe` | `standard`'s simplest parts only: rules text (without the code lines), output shaping and outline, the background switches, records. Nothing that answers a compaction, changes the tool list or a tool call, gives advice, shows a notice or pings. |
 | `off` | No lever acts; the plugin keeps counting (so you can compare with `--vs-off`). |
 
 Switch with `/usage-saver:profile standard`, `strong`, `safe` or `off`. A profile change applies to agents and
@@ -652,7 +818,8 @@ profile, where it was most of the estimated saving on long sessions. 0.5.0 moved
 saves less there, and the parts built on the plugin's own window rest: the one-round wait and the cut after the reply
 ([3.8](#38-stub-compaction-opt-in-and-the-cold-cut-strong)), the cold cut, and a stub rule (it then acts at Claude
 Code's point). To get the window under `standard`, use `strong`, or add the two rules of
-`config/examples/keep-window.overlay.json` to your `policy.json` (they act under every profile, `safe` included).
+`config/examples/keep-window.overlay.json` to your `policy.json` (they act under every profile, `safe` included). A
+window of your own ([3.14](#314-your-own-settings-win)) wins over both.
 
 **The hunter pack** (off by default): support for one multi-agent security-review workflow whose agents are named
 `hunter-…` (its own rules text, its marker lines kept in output views, a guard on how those agents are started).
@@ -680,7 +847,7 @@ to a Markdown handbook.
 
 Build: an earlier 0.5.0 development build, default profile, against no plugin. It did not yet have the headless tool
 deferral, the code lines or the short rules text for headless Fable and Mythos: those were measured on their own
-([6.5](#65-levers-added-since-the-first-push)) and are not in this table. The learned model card also came later and
+([6.5](#65-levers-measured-on-their-own)) and are not in this table. The learned model card also came later and
 adds no request and no token (measured, [3.11](#311-any-model-the-learned-model-card)).
 Six tasks; 3 runs per task and arm (18 per arm); Fable 1 run per task (6 with, 5 without), with an interval from
 resampling the tasks; 366 runs in this test series (all its arms), every check passed.
@@ -703,7 +870,7 @@ Fable 0.961 (0.926–1.000). How often your own work reads a large document whol
 **The plugin's fixed cost.** The first request is 295 tokens larger on Haiku (rules text and command list, minus the
 countdown), 355 on Sonnet and Opus, 569 on Fable (the longer text) (measured in every run). On very short runs where
 nothing else applies, this is about 1–2% of a run (arithmetic). In this build the code lines add 141 tokens and the
-short rules text saves 212 tokens on Fable (both measured, [6.5](#65-levers-added-since-the-first-push)); the
+short rules text saves 212 tokens on Fable (both measured, [6.5](#65-levers-measured-on-their-own)); the
 shorter command list saves a little (not measured).
 
 **With an API key** (5-minute cache; arithmetic, every write of these runs re-priced at 5-minute prices): Haiku
@@ -716,7 +883,7 @@ six turns of one session; 3 sessions with and 3 without per model; every check p
 profile that acted here work the same way in this build: the rules text is the same apart from its first line and one
 word of the second, and the compaction window, which 0.5.0 removed from the default, never came into play (no session went
 above 91,000 tokens). This build adds the code lines, measured on their own in interactive sessions on Haiku and
-Sonnet ([6.5](#65-levers-added-since-the-first-push)); the build as a whole was not re-measured interactively.
+Sonnet ([6.5](#65-levers-measured-on-their-own)); the build as a whole was not re-measured interactively.
 
 | Model | Cost with plugin / without | Saving | Hidden requests without the plugin (share of cost) |
 |---|---|---|---|
@@ -749,7 +916,7 @@ the deferral alone did not earn back a cold start within one session; the other 
   | Neither the plugin nor Claude Code's idle compaction | $0.2546 ($0.2427–0.2666) | 1 |
   | Keep-alive alone | $0.0245 ($0.0244–0.0246) | 0.096 (about 90% less) |
   | Claude Code's idle compaction alone | $0.0513 ($0.0501–0.0525) | 0.20 |
-  | Both, as built at the first push (ping at 54 minutes) | $0.0610 ($0.0605–0.0614) | 0.24 |
+  | Both, as built in the first development build (ping at 54 minutes) | $0.0610 ($0.0605–0.0614) | 0.24 |
 
   The ranges are the two sessions' lowest and highest. The last row was measured before this build's change; with
   it, no ping goes out where the compaction comes, so that case should cost what the compaction alone costs
@@ -770,7 +937,7 @@ the deferral alone did not earn back a cold start within one session; the other 
   and the prompt suggestions (each one reads the whole context after every turn, measured) save more the longer the
   session runs.
 
-### 6.5 Levers added since the first push
+### 6.5 Levers measured on their own
 
 Each was measured on the same six tasks against the plugin without that one change (not against no plugin), with
 the cost as Claude Code reports it; the build as a whole was not re-measured.
@@ -831,9 +998,9 @@ break: no further ping, no cache miss counted, nothing switched off), not by a l
 
 - Headless Haiku without the large-document task: 1.029 (0.998–1.062): no saving, possibly 3% dearer.
 - Headless Haiku with an API key (arithmetic): 0.963, a saving of 3.7%.
-- Keep-alive together with Claude Code's idle compaction, as built at the first push: $0.0610 against $0.0513 for
-  the compaction alone, 19% more for that break; on a break of about 108 minutes the second ping counted as a cache
-  miss and switched the keep-alive off. This build changes both; the change was not measured live
+- Keep-alive together with Claude Code's idle compaction, as built in the first development build: $0.0610 against
+  $0.0513 for the compaction alone, 19% more for that break; on a break of about 108 minutes the second ping counted
+  as a cache miss and switched the keep-alive off. Later builds change both; the change was not measured live
   ([3.10](#310-keep-alive)).
 - A 5-minute cache for spaced headless Sonnet runs (planned knob, [section 4](#4-planned-for-050-not-in-this-build-yet)):
   4.4% dearer (1.017–1.070). An earlier estimate had said about 4% cheaper: it had the wrong sign.
@@ -857,19 +1024,20 @@ is not known. Quality was checked only by the tasks' pass checks. Every run had 
 setup was only re-priced by arithmetic: for interactive sessions with every write at 5-minute prices, Sonnet 0.565,
 Opus 0.712, Fable 0.671 of the cost without the plugin). Effort was the account's setting; other effort levels were not
 tested. Other sessions ran on the same account during the tests (checked per run through the cache reads, not
-controlled). The changes since the first push were each measured against the plugin without that one change, or
-(the keep-alive's way with idle compaction) only in the plugin's own tests; the build as a whole was not re-measured
-against no plugin. The ping tests used forks sent seconds after a turn in small fresh conversations, not the plugin's
-own ping after a real 54-minute wait. Your saving can be larger or smaller; `/usage-saver:stats --vs-off` estimates
-your own.
+controlled). The later changes were each measured against the plugin without that one change, or only in the
+plugin's own tests (the keep-alive's way with idle compaction, the price-step notice), or not at all (the new
+`--vs-off` replay is an estimate by design); the build as a whole was not re-measured against no plugin. The ping
+tests used forks sent seconds after a turn in small fresh conversations, not the plugin's own ping after a real
+54-minute wait. How Claude Code reports a window you set was measured in `claude -p` runs of one model only. Your
+saving can be larger or smaller; `/usage-saver:stats --vs-off` estimates your own.
 
 ## 7. Configuration
 
 ### 7.1 Where things live
 
 - **Data folder:** `~/.claude/plugins/data/usage-saver-usage-saver/` (under `CLAUDE_CONFIG_DIR` if you set it;
-  `USAGE_SAVER_DATA_DIR` moves it). It holds `config.json`, `policy.json`, the records, the model cards and saved
-  outputs.
+  `USAGE_SAVER_DATA_DIR` moves it). It holds `config.json`, `policy.json`, the records, the model cards, saved
+  outputs and the notices' counts (`hints/state.json`).
 - **Shipped defaults:** `config/defaults.json`, `config/policy.standard.json`, `config/policy.strong.json` in the
   plugin.
 - **Order for one knob in one cell (later wins):** the shipped default → the profile's rules → your key in
@@ -890,7 +1058,7 @@ Set one with `/usage-saver:profile set <key> <value>`; remove your value with `/
 | `background.progressSummaries` | `off` | `off` | `off` | `keep` gives agent progress lines back |
 | `rules.enabled` | `true` | `true` | `true` | the rules text |
 | `rules.level` | `lite`; `full` for `r025` (not in the main session of `claude -p` runs) | `full`; `strong` for `r025` at xhigh / max; `lite` for `unknown` | as `standard` | which rules text |
-| `rules.code` | `min`; `off` for agents that only read, plan or check | as `standard` | `off` | the three code lines (`off` or `min`) |
+| `rules.code` | `min`; `off` for agents that only read, plan or check (`min` again where the agent's type says it builds) | as `standard` | `off` | the three code lines (`off` or `min`) |
 | `shape.bash.minChars` | 8000 | 8000 | 8000 | output size (characters) that is saved to a file |
 | `shape.bash.tight` | `true` for agents under 100k context | `true` for all agents | as `standard` | a 4,000-character threshold for agents |
 | `shape.noise` | `true` | `true` | `true` | fold progress bars and repeats |
@@ -911,7 +1079,12 @@ Set one with `/usage-saver:profile set <key> <value>`; remove your value with `/
 | `keepalive.stopAtUsagePercent` | 90 | 90 | — | no ping above this usage |
 | `resume.adviceMinContext` | 300000; 200000 for teammates and resumed subagents (150000 for `r025` ones) | same | — | context from which a costly wake gets advice |
 | `resume.refuseOnce` | `with-handoff` | `true` | `false` | refuse a costly wake once |
+| `hints.enabled` | `true` | `true` | — (no notice under `safe`) | the price-step notice on the status line |
 | `telemetry.enabled` | `true` | `true` | `true` | local records |
+
+The notice has four more keys: `hints.minUsd` (0.5) and `hints.minShare` (0.05) set its threshold, the larger of the
+two; `hints.ignoreLimit` (3) and `hints.sleepDays` (30) set how many ignores in a row put it to sleep and for how
+long; `hints.off` lists notices to skip (`["price-step"]`).
 
 For a model the plugin cannot price, add to `config.json` in the data folder an entry `"models": {"<model id>":
 {"class": "r05"}}`, or its prices under `"stats": {"pricesPerMTok": {"<model id>": {"input": …, "output": …,
@@ -933,7 +1106,8 @@ Rules for particular cells go in `<data folder>/policy.json` (`{"version": 1, "r
 Conditions: `class`, `family`, `model`, `kind`, `effort` (read only), `ctx` (bands `0-50k` … `700k+`), `requests`,
 `agentType`, `name`, `teams`. `/usage-saver:profile set-cell --class r10 window.tokens=333000 --id my-window` appends a
 rule after checking it; `/usage-saver:profile cell --model claude-opus-5-5 --kind main-interactive` shows every knob of
-one cell and the rule that set it; `/usage-saver:profile table` shows every cell that differs from the base;
+one cell and the rule that set it, then four lines on that model ([3.11](#311-any-model-the-learned-model-card));
+`/usage-saver:profile table` shows every cell that differs from the base;
 `/usage-saver:profile reset <rule id>` removes one of your rules. Patterns in `agentType` and `name` use a small safe
 syntax (literals, `[a-z]` classes, `.`, `.*`, `^`, `$`, `a|b`). Examples ship in `config/examples/`.
 
@@ -964,7 +1138,7 @@ If you see a quality change on your work, `/usage-saver:profile set rules.code o
 
 Because the plugin keeps three rules before saving: never break a session, never lose information (whatever is
 trimmed stays in a file the model can read), never touch effort, thinking or the model. Levers that lost money in a
-test, or whose effect could not be shown, were left out or made opt-in ([3.13](#313-examined-and-not-built)).
+test, or whose effect could not be shown, were left out or made opt-in ([3.15](#315-examined-and-not-built)).
 
 ### Why is my saving smaller than the table?
 
@@ -972,9 +1146,9 @@ The table comes from six short tasks, one of which reads a large document whole 
 carries a large share of the result. If your sessions are mostly code edits and short outputs, expect mainly the
 fixed parts (in our tests about 11–21% of an interactive session, an estimate; headless, from no saving to 8.7%,
 measured). Opus reads files by command anyway, so there is less to gain. The first request of a plugin session costs
-a little more (295–569 tokens on the first push's build, plus 141 for the code lines in this one). The code lines
-save nothing on bug fixes and cost their 141 tokens on work that writes no code. On an API key with a 5-minute cache,
-keep-alive never pings.
+a little more (295–569 tokens on an earlier development build, plus 141 for the code lines in this one). The code
+lines save nothing on bug fixes and cost their 141 tokens on work that writes no code. On an API key with a 5-minute
+cache, keep-alive never pings.
 `/usage-saver:stats --vs-off` estimates your own figure.
 
 ### Subscription or API key?
@@ -1007,9 +1181,9 @@ salt is in `state/telemetry-salt` and is never logged. The agent ledger keeps, p
 times, a short spawn description (at most 60 characters) and the path of a handoff file it declared. Two kinds of
 file hold text: the saved outputs of long commands (in the session's scratch folder or the data folder), and, for the
 re-attach after a compaction, up to 20 rule sentences from your own prompts (each at most 300 characters) in the
-session's state folder. Saved outputs, event logs and records are pruned after 14 days (records also capped at 256
-MB), session state after 3 days. `telemetry.enabled false` stops the records; `/usage-saver:profile disable` stops
-everything.
+session's state folder. The status-line notice keeps its counts in `hints/state.json` (ids, counts and times only).
+Saved outputs, event logs and records are pruned after 14 days (records also capped at 256 MB), session state after
+3 days. `telemetry.enabled false` stops the records; `/usage-saver:profile disable` stops everything.
 
 ### Claude Code lists it as "Not used recently"
 
@@ -1022,8 +1196,9 @@ hooks; whether hook activity counts as use is not documented. If you see it ther
 
 Yes: each agent gets the rules text, output shaping and the ledger; agents that write code also get the code lines
 (agents that only read, plan or check do not); the subagents of a `claude -p` run get the same tool deferral as its
-main session; resumed subagents get keep-alive; teammates never do (Claude Code refuses it). Most measured numbers
-here are from solo sessions.
+main session; resumed subagents get keep-alive; teammates never do (Claude Code refuses it). An agent definition's own
+`autoCompactWindow` is respected where the plugin can read the definition ([3.14](#314-your-own-settings-win)). Most
+measured numbers here are from solo sessions.
 
 ## 9. Troubleshooting
 
@@ -1035,6 +1210,8 @@ Run `/usage-saver:doctor` first; every problem it finds has a fix line.
 | The keep-alive switched itself off after a cache miss | A ping found (almost) nothing in the cache: the cache was dropped, or the start of the conversation changed (for example a tool server that reconnected with other tools). A compaction during the break no longer counts as a miss ([3.10](#310-keep-alive)). One miss switches it off for that session; a second miss in another session within 14 days switches it off for 14 days on that Claude Code version. `/usage-saver:doctor reset keepalive`. |
 | The model left out something you wanted | The code lines ask it to build only what the task asks and to name what it left out; ask for the part, or `/usage-saver:profile set rules.code off`. |
 | Settings seem ignored | `/usage-saver:profile` shows each value and where it came from; a value you set elsewhere wins. Switches change at the next Claude Code start. |
+| `strong` set its window over your `--autocompact auto` (macOS, Windows) | The plugin could not read the command line there ([3.14](#314-your-own-settings-win)); the doctor's `your values` row says so. Put your choice in `CLAUDE_CODE_AUTO_COMPACT_WINDOW` or a settings key such as `autoCompactWindow`. |
+| A line about a price step on the status line | The session's requests are above the model's price step ([3.13](#313-a-notice-on-the-status-line-the-price-step)); `/compact` usually brings the context under it. To stop the notice: `/usage-saver:profile set hints.enabled false`. |
 | Your config or policy has an error | The doctor names the key or rule; until it is fixed, rules text, shaping and switches stay off. |
 | You want prompt suggestions back | `/usage-saver:profile set background.suggestions keep`, then restart. |
 | The plugin's module did not load | The doctor shows no heartbeat from the module: the rules text and output shaping still work from the command hooks; the rest is off until the module loads. |
@@ -1050,7 +1227,8 @@ usage-saver is released under the MIT licence (see `LICENSE`). Copyright (c) 202
 All code was written for this plugin. The rules text adapts ideas and short wordings from:
 - [ponytail](https://github.com/DietrichGebert/ponytail) (MIT): the "never cut" floor, rules injected once at the
   start of a subagent, scoped by agent type; the code lines (build only what the task asks; use what exists first;
-  name what was left out), rewritten in our own words, with a wider floor;
+  name what was left out), rewritten in our own words, with a wider floor (no ponytail file or code is reproduced; a
+  few short phrases of its rule set are shared);
 - [caveman](https://github.com/JuliusBrussee/caveman) (Apache 2.0), ideas only, reworded: bounded status, exact payloads
   cited instead of repeated, and that any lossy view of tool output must keep the original recoverable;
 - the ponytail forks `Kannuki-san/ponytail_fork`, `yungSNAT/Puritanical`, `IgorCandido/ponytail` and

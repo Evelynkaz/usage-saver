@@ -126,7 +126,7 @@ test('imports: the mod imports only ../lib/core.mjs, ../lib/shape.mjs, ../lib/di
   // B9b / B9c: keepalive.mjs (pure: telemetry.mjs and policy.mjs) and coldcut.mjs (pure: telemetry.mjs).
   // 0.4.0: foreground.mjs (items 3, 4: the fan-out and subagent-Bash decisions; pure, imports nothing).
   // 0.5.0 WP5 round 4a: modelcard.mjs (the learned model cards: pure; core, policy and telemetry only).
-  assert.deepEqual(imports(modSrc), ['../lib/core.mjs', '../lib/shape.mjs', '../lib/diet.mjs', '../lib/policy.mjs', '../lib/compact.mjs', '../lib/ledger.mjs', '../lib/keepalive.mjs', '../lib/coldcut.mjs', '../lib/foreground.mjs', '../lib/lifecycle.mjs', '../lib/telemetry.mjs', '../lib/compat.mjs', '../lib/modelcard.mjs']);
+  assert.deepEqual(imports(modSrc), ['../lib/core.mjs', '../lib/shape.mjs', '../lib/diet.mjs', '../lib/policy.mjs', '../lib/compact.mjs', '../lib/ledger.mjs', '../lib/keepalive.mjs', '../lib/coldcut.mjs', '../lib/foreground.mjs', '../lib/lifecycle.mjs', '../lib/telemetry.mjs', '../lib/compat.mjs', '../lib/modelcard.mjs', '../lib/hints.mjs']);
   const fgs = stripComments(read('lib', 'foreground.mjs'));
   assert.doesNotMatch(fgs, /^import |^export [^;]* from /m, 'foreground.mjs imports nothing');
   assert.doesNotMatch(fgs, /\brequire\(|\bprocess\.|node:|\bimport\(|\bDate\.now\(|\$\./, 'foreground.mjs: pure (no engine, no clock)');

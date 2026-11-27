@@ -965,7 +965,7 @@ function sendRules(input, ctx, cfg, channel) {
   // B2 review F4: a re-send after a compaction keeps the knobs the loop started with (its once marker), so
   // one session never switches level (e.g. a model the compaction's input names differently).
   const fixed = compactStart && once && String(once.source || '').startsWith('builtin') && (once.level || once.pack)
-    ? { level: once.level || undefined, strongLines: (once.lines && once.lines.strong) || [], longAgentLines: (once.lines && once.lines.longAgent) || [], pack: once.pack || 'none', roleLines: (once.lines && once.lines.roles) || [], code: (once.lines && once.lines.code) || 'off' }
+    ? { level: once.level || undefined, strongLines: (once.lines && once.lines.strong) || [], longAgentLines: (once.lines && once.lines.longAgent) || [], pack: once.pack || 'none', roleLines: (once.lines && once.lines.roles) || [], code: (once.lines && once.lines.code) || 'off', keepScope: !!(once.lines && Array.isArray(once.lines.strong) && once.lines.strong.includes('scope')) }
     : null;
   let t;
   try {

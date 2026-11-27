@@ -1110,6 +1110,26 @@ test('0.5.0 WP3 F1(a): STANDARD with a user rule `compaction.onCold: results` an
   assert.deepEqual(ev.map((x) => x.reason), ['floor-not-own']);
 });
 
+test('0.5.0 WP5 round 7 (your values win): DISABLE_COMPACT set after the plugin set its window is the user\'s choice: the cold cut arms nothing (floor-not-own) and lowers no window; `0` does not count', async () => {
+  const run = async (value) => {
+    const env = { ...ENV };
+    const s = setup({ env, files: { '/data/config.json': STRONG } });
+    await start(s);
+    const own = windowSets(s)[0];
+    assert.equal(own, '333000');
+    if (value !== undefined) env.DISABLE_COMPACT = value;
+    await turn(s, { ctx: 130000 });
+    now = T0 + 2 * H;
+    await submit(s, 'continue');
+    return { s, own };
+  };
+  const off = await run('1');
+  assert.deepEqual(windowSets(off.s), [off.own], 'no lowered window');
+  assert.deepEqual(modLines(off.s.st, off.s.f.written).filter((x) => x.action === 'cold-not-armed').map((x) => x.reason), ['floor-not-own']);
+  const zero = await run('0');
+  assert.deepEqual(windowSets(zero.s), [zero.own, '100000'], 'DISABLE_COMPACT=0 is not "off": the cut arms as before');
+});
+
 test('0.5.0 WP3 F1(b): keep-alive stops with `near-limit` and sends no ping when the loop\'s context plus the 124k headroom passes its model window: a main loop on a 200K model and a resumed subagent whose record says 200K, each idle at 150k', async () => {
   // main: the window is the start observation's (fake ctxWindow)
   const m = setup({ ctxWindow: 200000 });

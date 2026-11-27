@@ -13,6 +13,8 @@ export const REMOVED_PROFILES = {
 // note (never an error), saying which kind of setting it was and never quoting its value.
 // 0.5.0 R1.2: the mark every built-in rules text carries (line 1), and 0.4.6's. A transcript or a kept message that
 // holds either has the plugin's rules text in context.
+// 0.5.0 WP7 W5: the hints the plugin knows (lib/hints.mjs re-exports this list; the config check of `hints.off` reads it).
+export const HINT_IDS = Object.freeze(['price-step', 'cold-return']);
 export const RULES_MARK = 'from the usage-saver plugin';
 export const RULES_MARKS = Object.freeze([RULES_MARK, "from the operator's mythos-saver plugin"]); // legacy-0.4.6: the old text's mark
 export const hasRulesMark = (s) => typeof s === 'string' && RULES_MARKS.some((m) => s.includes(m));
@@ -329,6 +331,19 @@ function mergeInto(out, base, override, errors, prefix, explicit, source) {
       mark(path);
       continue;
     }
+    // 0.5.0 WP7 W5 (review F3): the two likely slips of the `hints` section say what it wants; `hints: false` plainly means off.
+    if (path === 'hints' && kindOf(v) !== 'object') {
+      if (v === false) {
+        out.hints.enabled = false;
+        mark('hints.enabled');
+        errors && errors.push('hints: must be an object (write {"enabled": false} to turn hints off); hints turned off');
+      } else errors && errors.push('hints: must be an object; defaults kept');
+      continue;
+    }
+    if (path === 'hints.off' && kindOf(v) !== 'array') {
+      errors && errors.push('hints.off: must be a list of hint ids; default kept');
+      continue;
+    }
     const want = kindOf(base[k]);
     const got = kindOf(v);
     if (want !== got) {
@@ -555,6 +570,23 @@ export function validateConfig(cfg, defaults, errors, explicit, inPlace = false)
   if (!(Number.isInteger(c.keepalive.maxPingsPerDay) && c.keepalive.maxPingsPerDay >= 0 && c.keepalive.maxPingsPerDay <= 1000)) reset('keepalive.maxPingsPerDay', 'keepalive.maxPingsPerDay: must be a whole number 0..1000; default kept');
   if (!(c.keepalive.usageFreshMinutes >= 1 && c.keepalive.usageFreshMinutes <= 65)) reset('keepalive.usageFreshMinutes', 'keepalive.usageFreshMinutes: must be 1..65 (minutes); default kept');
   if (!(c.keepalive.usageStaleMarginPct >= 0 && c.keepalive.usageStaleMarginPct <= 100)) reset('keepalive.usageStaleMarginPct', 'keepalive.usageStaleMarginPct: must be 0..100 (percentage points); default kept');
+  // 0.5.0 WP7 W5: the hints (lib/hints.mjs): a bad value keeps its default and the message names the key, never the value; an
+  // id in `off` that is no hint is dropped (its text, clipped, is named).
+  if (isPlainObject(c.hints) && isPlainObject(defaults.hints)) {
+    const h = c.hints;
+    if (typeof h.enabled !== 'boolean') reset('hints.enabled', 'hints.enabled: must be true or false; default kept');
+    if (!(typeof h.minUsd === 'number' && h.minUsd >= 0 && h.minUsd <= 100)) reset('hints.minUsd', 'hints.minUsd: must be a number of dollars 0..100; default kept');
+    if (!(typeof h.minShare === 'number' && h.minShare >= 0 && h.minShare <= 1)) reset('hints.minShare', 'hints.minShare: must be 0..1; default kept');
+    if (!(Number.isInteger(h.ignoreLimit) && h.ignoreLimit >= 1 && h.ignoreLimit <= 20)) reset('hints.ignoreLimit', 'hints.ignoreLimit: must be a whole number 1..20; default kept');
+    if (!(Number.isInteger(h.sleepDays) && h.sleepDays >= 1 && h.sleepDays <= 365)) reset('hints.sleepDays', 'hints.sleepDays: must be a whole number of days 1..365; default kept');
+    const keep = [];
+    for (const x of Array.isArray(h.off) ? h.off : []) {
+      if (typeof x === 'string' && HINT_IDS.includes(x)) {
+        if (!keep.includes(x)) keep.push(x);
+      } else errors.push(`hints.off: ${clip(typeof x === 'string' ? x : JSON.stringify(x) || String(x), 40)} is not a hint id (${HINT_IDS.join(', ')}); dropped`);
+    }
+    h.off = keep;
+  }
   if (!(c.telemetry.holdoutShare >= 0 && c.telemetry.holdoutShare <= 1)) reset('telemetry.holdoutShare', 'telemetry.holdoutShare: must be 0..1; default kept');
   const table = policy.validateModelTable(c.models, errors);
   c.models = table || clone(defaults.models);
@@ -2374,6 +2406,41 @@ export function frontmatterModel(text) {
   if (!fm) return null;
   const m = /^model:\s*["']?([^"'\s#]+)["']?\s*(?:#.*)?$/m.exec(fm[1]);
   return m ? m[1] : null;
+}
+
+// The `autoCompactWindow:` of an agent definition's YAML frontmatter (the user's own window for that agent), read as
+// Claude Code reads it there: a plain number (digits, digit groups joined by `_`, an optional fraction, an exponent
+// form), at least 100000, no maximum (where it is used it is capped by the loop's own model window). A `k` / `M`
+// suffix is not read there as a window; anything else is null.
+const FM_WINDOW_KEY = /^autoCompactWindow:[ \t]*(.*?)[ \t]*$/m;
+function frontmatterOf(text) {
+  if (typeof text !== 'string') return null;
+  const fm = /^﻿?---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  return fm ? fm[1] : null;
+}
+export function frontmatterWindow(text) {
+  const fm = frontmatterOf(text);
+  if (fm === null) return null;
+  const k = FM_WINDOW_KEY.exec(fm);
+  if (!k) return null;
+  // the value as Claude Code reads it: the scalar without its comment; quotes make it a string
+  const body = k[1].replace(/\s+#.*$/, '').trim();
+  const q = /^(["'])(.*)\1$/.exec(body);
+  const val = q ? q[2] : body;
+  let n = null;
+  if (!q && /^\d+(?:\.\d+)?$/.test(val)) n = Number(val); // a YAML number: an integer counts
+  else if (/^\d+(?:\.\d+)?[eE][+-]?\d+$/.test(val)) n = Number(val); // an exponent form
+  else if (/^\d{1,3}([_,  ])\d{3}(?:\1\d{3})*$/.test(val)) n = Number(val.replace(/[_,  ]/g, '')); // groups of three, one separator kind
+  else {
+    const p = /^\d+/.exec(val); // else the leading integer prefix (`600k` reads as 600)
+    if (p) n = Number(p[0]);
+  }
+  return Number.isFinite(n) && Number.isInteger(n) && n >= 100000 ? n : null;
+}
+// Whether the frontmatter has an `autoCompactWindow:` key at all, whatever its value.
+export function frontmatterHasWindowKey(text) {
+  const fm = frontmatterOf(text);
+  return fm !== null && FM_WINDOW_KEY.test(fm);
 }
 
 export function makeEvent(input, component, action, fields) {

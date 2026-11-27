@@ -71,7 +71,7 @@ test('FF F1 a model with no price: no $0.0000 on its rows of --levers, --by-cell
 test('FF F1 a lever row that is partly unpriced shows its priced figure and says how many events have no price; a fully unpriced row shows n/a', async () => {
   const lever = (o) => ({ lever: 'rules', events: 1, tokensAdded: 100, usdAdded: 0.01, tokensKeptOut: 0, usdSaved: 0, readBacks: 0, usdCounter: 0, usdNet: -0.01, unpriced: 0, ...o });
   const rep = await stats.buildReport({ transcript: path.join(FX, 'transcript', `${SID}.jsonl`), data: path.join(FX, 'data') }, { ...ENV, CLAUDE_CONFIG_DIR: path.join(FX, 'no-config') });
-  rep.levers = { ...rep.levers, byAgent: [lever({ agent: 'partly', events: 3, unpriced: 1, usdAdded: 0.02, usdNet: -0.02 }), lever({ agent: 'none', events: 2, unpriced: 2, usdAdded: 0, usdNet: 0 }), lever({ agent: 'whole' })], byCell: [], byModel: [] };
+  rep.levers = { ...rep.levers, byAgent: [lever({ agent: 'partly', events: 3, unpriced: 1, usdAdded: 0.02, usdNet: -0.02 }), lever({ agent: 'none', events: 2, unpriced: 2, usdAdded: null, usdSaved: null, usdCounter: null, usdNet: null }), lever({ agent: 'whole' })], byCell: [], byModel: [] };
   const lines = stats.formatReport(rep, { levers: true }).split('\n');
   const row = (a) => lines.find((l) => l.startsWith(a + ' '));
   assert.match(row('partly'), /\$0\.0200\s+0\s+\$0\.0000\s+0\s+\$0\.0000\s+-\$0\.0200$/);
@@ -158,6 +158,6 @@ test('FF F11 the advice for a large prefix with no tool deferral no longer says 
   const a = audit.buildAudit({ requests: [req], selectedEvents: [], agents: [], sessions: ['s1'], source: {}, totals: {} }, DEFAULTS.stats.pricesPerMTok);
   const p = a.recommendations.find((x) => x.topic === 'prefix');
   assert.ok(p, 'the prefix advice is given');
-  assert.match(p.text, /\(no tool deferral in this session: tool search off, the safe profile or your own prefix\.toolDiet\)/);
+  assert.match(p.text, /no tool deferral \(tool search off, the safe profile or your own prefix\.toolDiet\)$/);
   assert.doesNotMatch(p.text, /headless sessions keep/);
 });

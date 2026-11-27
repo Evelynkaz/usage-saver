@@ -68,7 +68,8 @@ function evaluateDeclared(o, facts, patch = null) {
   const safe = d[0] === 'off' && d[1] === 'constraint:safe';
   if (facts.kind !== 'main-headless') return r;
   const lv = r.knobs['rules.level'];
-  const was = lv[1] === 'standard:headless-lite' ? (r.cell.class === 'r025' ? ['full', 'standard:r025-rules'] : ['lite', 'standard:base']) : lv[1] === 'strong:headless-full-r025' ? ['full', 'standard:r025-rules'] : null;
+  // STRONG shows `strong:headless-full-r025` for an r025 cell; `standard:headless-lite` there would mean that rule is gone: a difference.
+  const was = lv[1] === 'standard:headless-lite' ? (r.cell.class === 'r025' ? (o.cfg.profile === 'strong' ? null : ['full', 'standard:r025-rules']) : ['lite', 'standard:base']) : lv[1] === 'strong:headless-full-r025' ? ['full', 'standard:r025-rules'] : null;
   if (!was && !(std || safe)) return r;
   const more = { ...(patch || {}) };
   if (std || safe) {

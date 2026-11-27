@@ -38,7 +38,7 @@ export const USAGE = `usage: node stats.mjs [--session <id>] [--since <7d|24h|30
                   (partial: the window and the compaction mode are not in it; see --vs-off)
   --vs-off        ESTIMATE of the bill without the plugin, with a range, and per lever (window, compaction
                   mode, notes, TTL split, diet, spill/outline): a replay of the usage numbers
-                  (scripts/counterfactual.mjs); --off-window: the window assumed where a session recorded none (1000000)
+                  (scripts/counterfactual.mjs); --off-window: the window assumed where a session recorded none (default: each model's own window, capped at it)
   --since         every session with records or events since then (a date, or a span back from now)
   --session       one session (default: this session when run as /usage-saver:stats, else
                   $CLAUDE_CODE_SESSION_ID, else the newest session of the project)
@@ -602,8 +602,10 @@ export async function buildReport(args, env = process.env) {
   let prices = null;
   let models = null;
   let cards = [];
+  let shipped = null;
   try {
     const r = io.loadConfig({ dataDir: dirs[0], env });
+    shipped = r.defaults && r.defaults.models ? r.defaults.models : null;
     // WP5 round 6a: the effective tables: the shipped ones with the user's entries and the data folder's validated cards
     cards = cardsOf(dirs[0]);
     const eff = modelcard.withCards(r.config, r.explicit || {}, cards, { now: Date.now(), ccVersion: null });
@@ -704,7 +706,7 @@ export async function buildReport(args, env = process.env) {
   let vsOff;
   if (args.views && args.views.vsOff) {
     const kinds = new Map(model.agents.map((a) => [`${a.session}|${a.agent}`, a.kind]));
-    const input = cf.inputsFrom({ requests, events: selected, prices, kinds, compactions: model.compaction.list, leverRows: model.levers.rows, pings: records.ping.filter((x) => want.has(x.session)), hiddenUsd: hidden.usd, offWindow: args.offWindow ? Number(args.offWindow) : cf.DEFAULT_WINDOW });
+    const input = cf.inputsFrom({ requests, events: selected, prices, models, shipped, cards, kinds, compactions: model.compaction.list, leverRows: model.levers.rows, pings: records.ping.filter((x) => want.has(x.session)), hiddenUsd: hidden.usd, offWindow: args.offWindow ? Number(args.offWindow) : null });
     const bySession = sessionBills({ sessions, model, records, source });
     vsOff = cf.counterfactual(input, { actualUsd: hidden.usd === null ? model.totals.usd : model.totals.usd + hidden.usd + hidden.pingsUsd, transcriptUsd: model.totals.usd, pingsUsd: hidden.usd === null ? undefined : hidden.pingsUsd, bySession });
   }
@@ -797,9 +799,8 @@ function compactionLines(L, c) {
 
 // A lever row none of whose events has a price shows n/a in every dollar column (never $0); a row that is partly unpriced
 // shows the figure of its priced events, and a line under the table says how many events are without a price.
-function leverTable(L, rows, keyCols) {
-  const none = (r) => r.unpriced > 0 && r.unpriced === r.events;
-  const d = (r, x) => (none(r) ? 'n/a' : usd(x));
+export function leverTable(L, rows, keyCols) {
+  const d = (r, x) => (x === null || x === undefined ? 'n/a' : usd(x));
   table(
     L,
     [...keyCols.map(([h, w]) => [h, w]), ['lever', 16], ['events', 6, true], ['tok added', 10, true], ['$ added', 10, true], ['tok kept out', 12, true], ['$ saved', 10, true], ['read-backs', 10, true], ['$ counter', 10, true], ['$ net', 10, true]],

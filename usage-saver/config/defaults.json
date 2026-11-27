@@ -55,6 +55,7 @@
   "window": {"tokens": null},
   "compaction": {"instructions": false, "onAuto": "native", "onCold": "off", "keepRecentRequests": 10, "minFreedShare": 0.35, "extraStubTools": [], "stubModelsExtra": [], "reattach": false, "cutAfterReply": false, "skipAfterToolRound": false},
   "keepalive": {"enabled": false, "maxPings": 2, "minContext": 200000, "stopAtUsagePercent": 90, "maxPingsPerSession": 12, "maxPingsPerDay": 24, "maxPingShare": 0.1, "allow5m": false, "netGuard": true, "usageFreshMinutes": 15, "usageStaleMarginPct": 20},
+  "hints": {"enabled": true, "minUsd": 0.5, "minShare": 0.05, "ignoreLimit": 3, "sleepDays": 30, "off": []},
   "background": {"suggestions": "keep", "awayRecap": "keep", "countdown": "keep", "progressSummaries": "keep"},
   "cache": {"midConvSystem": "keep"},
   "foreground": {"fanOut": false, "agentBash": false},

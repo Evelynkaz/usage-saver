@@ -40,6 +40,8 @@ import {
   pendingRecordPath,
   guessSpawnModel,
   frontmatterModel,
+  frontmatterWindow,
+  frontmatterHasWindowKey,
   normPath,
   joinPath,
   isAbsolutePath,
@@ -96,6 +98,7 @@ import {
   windowChoice,
   teammateWindowCell,
   teammate5mAlarm,
+  relatedIsChoice,
   KA_FORKS_FILE,
   coldMarkerPath,
   parseColdMarker,
@@ -121,9 +124,11 @@ import {
   pathHash,
   usageOf,
   ctxOf,
+  costAt,
 } from '../lib/telemetry.mjs';
 import * as compat from '../lib/compat.mjs';
 import * as mc from '../lib/modelcard.mjs';
+import * as hints from '../lib/hints.mjs';
 
 // 0.4.1 item 7: the version this mod was built as (equal to .claude-plugin/plugin.json: a test checks it). The heartbeat
 // carries it, so the doctor can tell a session that still runs an older mod after an install.
@@ -250,6 +255,8 @@ export function createState() {
     // this plugin's own forks. B9c: the cold cut armed now (one at a time) and a restore that failed.
     ka: createKaState(),
     cold: createColdState(),
+    // 0.5.0 WP7 W5: the hints (status line only; plain data, never `$`; see the hint section below).
+    hints: createHintState(),
     // Pre-release M1: a resumed subagent's add-on lines handed over by its SubagentStart hook (per agent id), and
     // the turn.start of each agent run seen before its SubagentStart (either order: whichever comes second appends).
     addOn: { pending: new Map(), turns: new Map() },
@@ -1262,9 +1269,39 @@ async function definitionModel($, st, type, env) {
   for (const file of [project ? joinPath(project, '.claude', 'agents', `${type}.md`) : null, cfgDir ? joinPath(cfgDir, 'agents', `${type}.md`) : null]) {
     if (!file) continue;
     const text = await readOrNull($, file);
-    if (text !== null) return { read: true, model: frontmatterModel(text) };
+    if (text !== null) return { read: true, model: frontmatterModel(text), window: frontmatterWindow(text), windowKey: frontmatterHasWindowKey(text) };
   }
-  return { read: false, model: null };
+  return { read: false, model: null, window: null, windowKey: false };
+}
+
+// 0.5.0 (your values win): the own window of the agent definition the loop was spawned from; read once per agent
+// (bounded; a read that fails or hangs says "none": fail open). Returns { window, state }:
+//   own         the definition has an autoCompactWindow the plugin reads as a window (`window`)
+//   ignored     the definition has the key, but with a value Claude Code ignores (a suffix form, below 100000, not a
+//               number): the agent has no own window, the cell's hold-back stands
+//   plugin      the agent comes from a plugin (its type holds a colon): its definition is not a file the mod can read,
+//               so its own window cannot be seen; the cell's hold-back stands as before
+//   none        no definition read, or none with the key
+// (Agents from inline `--agents` JSON or managed settings are not seen either: for those the state is `none`.)
+async function agentOwnWindow($, st, agent) {
+  if (!agent) return { window: null, state: 'none' };
+  if (agent.defWindow !== undefined) return agent.defWindow;
+  agent.defWindow = { window: null, state: 'none' };
+  if (typeof agent.type !== 'string' || agent.type === '') return agent.defWindow;
+  if (agent.type.includes(':')) {
+    agent.defWindow = { window: null, state: 'plugin' };
+    return agent.defWindow;
+  }
+  try {
+    const d = await bounded($, definitionModel($, st, agent.type, await readEnv($)), LOG_MS);
+    if (d && d !== TIMED_OUT) {
+      if (Number.isInteger(d.window)) agent.defWindow = { window: d.window, state: 'own' };
+      else if (d.windowKey === true) agent.defWindow = { window: null, state: 'ignored' };
+    }
+  } catch (err) {
+    agent.defWindow = { window: null, state: 'none' };
+  }
+  return agent.defWindow;
 }
 
 // The project folder whose .claude/agents/ holds project agents: CLAUDE_PROJECT_DIR, else the
@@ -1449,7 +1486,22 @@ async function readRelatedEnv($) {
     ENABLE_PROMPT_CACHING_1H: await get(() => $.env.get('ENABLE_PROMPT_CACHING_1H')),
     ENABLE_PROMPT_CACHING_1H_BEDROCK: await get(() => $.env.get('ENABLE_PROMPT_CACHING_1H_BEDROCK')),
     FORCE_PROMPT_CACHING_5M: await get(() => $.env.get('FORCE_PROMPT_CACHING_5M')),
+    // 0.5.0 (your values win): the user fixing the compaction or the cache lifetime another way (lifecycle RELATED)
+    DISABLE_COMPACT: await get(() => $.env.get('DISABLE_COMPACT')),
+    CLAUDE_CODE_DISABLE_1M_CONTEXT: await get(() => $.env.get('CLAUDE_CODE_DISABLE_1M_CONTEXT')),
+    CLAUDE_CODE_PROMPT_CACHE_TTL: await get(() => $.env.get('CLAUDE_CODE_PROMPT_CACHE_TTL')),
   };
+}
+
+// 0.5.0 (your values win): whether `--autocompact` is on the command line of this Claude Code process
+// (/proc/<pid>/cmdline, NUL-separated): true, false, or UNKNOWN where it cannot be read (no process id, no /proc, a
+// failed or empty read, a Windows host): the window is then left alone, as for every user value that cannot be read.
+// The text is only searched; neither it nor a flag's value is kept or logged.
+async function cliWindowFlag($, st, pid) {
+  if (!pid || !/^\d{1,10}$/.test(pid) || platformOf($, st) === 'win32') return UNKNOWN;
+  const got = await bounded($, readOrNull($, `/proc/${pid}/cmdline`), LOG_MS);
+  if (typeof got !== 'string' || got === '') return UNKNOWN;
+  return got.split('\0').some((a) => a === '--autocompact' || a.startsWith('--autocompact='));
 }
 
 // This process's start time (/proc/<pid>/stat field 22), or null where /proc cannot be read.
@@ -1701,9 +1753,12 @@ export async function applySession($, st, e, now, guard) {
   const related = await readRelatedEnv($);
   const settings = await readSettings($);
   let windowSource = null;
+  let cliWindow = false;
   if (!plan.reload && desired.some((d) => d.name === WINDOW_SWITCH)) {
     const w = await windowInForce($);
     windowSource = w ? w.source : UNKNOWN;
+    // 0.5.0 (your values win): a `--autocompact` flag is the user's window; the command line is read only for this
+    cliWindow = await cliWindowFlag($, st, plan.pid);
   }
   // B9b review F7: a reload while a cold cut of this process had the window lowered: that value is the plugin's own
   // (its marker says so; a marker that exists but cannot be read counts as lowered), and its session value goes back.
@@ -1723,19 +1778,21 @@ export async function applySession($, st, e, now, guard) {
     }
     if ((coldMarker && coldMarker.armed && (coldMarker.pid === null || coldMarker.pid === plan.pid)) || unreadable) lowered[WINDOW_SWITCH] = String(cold.COLD_WINDOW);
   }
-  plan.decisions = decideSwitches({ desired, env, settings, windowSource, prior: plan.prior, sessionId: plan.sessionId, related, inherited: {}, lowered });
+  plan.decisions = decideSwitches({ desired, env, settings, windowSource, prior: plan.prior, sessionId: plan.sessionId, related, inherited: {}, lowered, cliWindow });
   // (0.5.0 WP6: `inherited` is decided after the sets, below: the heartbeat scan only labels a log line)
   plan.userWindow = [];
   plan.settingsRead = settings !== null;
   plan.windowInherited = null;
   const winAsked = desired.some((d) => d.name === WINDOW_SWITCH);
+  plan.windowAsked = winAsked;
   const envWindowSet = typeof env[WINDOW_SWITCH] === 'string' && env[WINDOW_SWITCH].trim() !== '';
   // 0.5.0 (WP3, review F6; invariant I5): a policy that asks for no window decides nothing about a window the user set,
   // but the user's value is still logged as respected, once per process. A log line only; no decision changes.
   // (WP6: written before the sets with no other process known; an inherited window empties it after the scan.)
   if (!plan.reload && !winAsked) {
     if (envWindowSet) plan.userWindow.push({ source: 'env', value: envValue(WINDOW_SWITCH, env[WINDOW_SWITCH]) });
-    for (const n of ['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'DISABLE_AUTO_COMPACT']) if (typeof related[n] === 'string' && related[n] !== '') plan.userWindow.push({ source: `env (related): ${n}`, value: envValue(n, related[n]) });
+    // (the names of lifecycle RELATED for the window; the three of 0.5.0 are logged by name, never by value)
+    for (const n of ['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'DISABLE_AUTO_COMPACT', 'DISABLE_COMPACT', 'CLAUDE_CODE_DISABLE_1M_CONTEXT']) if (related[n] !== UNKNOWN && relatedIsChoice(n, related[n])) plan.userWindow.push({ source: `env (related): ${n}`, ...(n === 'DISABLE_COMPACT' || n === 'CLAUDE_CODE_DISABLE_1M_CONTEXT' ? {} : { value: envValue(n, related[n]) }) });
     // a settings key (the same helper the desired path uses, asked about the settings alone); the environment value
     // wins and is the one logged, so a user with both gets one event
     const probe = envWindowSet ? null : decideSwitches({ desired: [{ name: WINDOW_SWITCH, value: 433000, rule: 'probe' }], env: {}, settings, windowSource: null, prior: null, sessionId: plan.sessionId, related: {}, inherited: {}, lowered: {} }).find((d) => d.name === WINDOW_SWITCH);
@@ -1915,14 +1972,20 @@ export async function afterSession($, st, plan, failed) {
   // the engine reports as set by a session override (/autocompact) with no variable or settings key counts too.
   if (Array.isArray(plan.userWindow) && !plan.skipReason) {
     const found = plan.userWindow.slice();
-    // (only when the settings object was really read: an unread file may hold the key, then it is not an override)
-    if (plan.settingsRead && observed && observed.source === 'settings' && !found.some((x) => !String(x.source).startsWith('env'))) found.push({ source: 'session override (/autocompact or --autocompact)', value: observed.raw });
+    // 0.5.0 (your values win): a `--autocompact` flag under a policy that asks for no window (read after the sets: the
+    // switches come first; a command line that cannot be read says nothing here)
+    // (only when nothing else was found: one event per switch)
+    if (plan.windowAsked === false && !plan.reload && found.length === 0 && (await cliWindowFlag($, st, plan.pid)) === true) found.push({ source: 'cli --autocompact' });
+    // (only when the settings object was really read: an unread file may hold the key, then it is not an override; and
+    // not when the window decision above already stands for the user's value, or the start logs it twice)
+    const windowDecided = plan.decisions.some((d) => d.name === WINDOW_SWITCH && (d.action === 'respect' || d.action === UNKNOWN || d.action === 'inherited'));
+    if (!windowDecided && plan.settingsRead && observed && observed.source === 'settings' && !found.some((x) => !String(x.source).startsWith('env'))) found.push({ source: 'session override (/autocompact or --autocompact)', value: observed.raw });
     for (const x of found) await log('respected-user-value', { name: WINDOW_SWITCH, knob: 'window.tokens', source: x.source, value: x.value === undefined ? null : safeValue(x.value) });
   }
   if (plan.windowInherited && !plan.skipReason) await log('inherited', { name: WINDOW_SWITCH, knob: 'window.tokens', source: plan.windowInherited.source, value: plan.windowInherited.value === undefined ? null : safeValue(plan.windowInherited.value), reason: 'the value another live Claude Code process set with this plugin, inherited by this one; left alone' });
   for (const d of plan.decisions) {
     if (d.carried) continue;
-    if (d.action === 'respect') await log('respected-user-value', { name: d.name, knob: d.knob, source: d.source || null, value: d.value === undefined ? null : safeValue(d.value) });
+    if (d.action === 'respect') await log('respected-user-value', { name: d.name, knob: d.knob, source: d.source || null, value: d.value === undefined ? null : safeValue(d.value), ...(d.deprecated ? { deprecated: true } : {}) });
     else if (d.action === 'inherited') await log('inherited', { name: d.name, knob: d.knob, source: d.source || null, value: d.value === undefined ? null : safeValue(d.value), reason: 'the value another live Claude Code process set with this plugin, inherited by this one; left alone' });
     else if (d.action === 'none' && d.note) await log('not-applied', { name: d.name, knob: d.knob, reason: d.note });
     else if (d.action === UNKNOWN) await log('not-applied', { name: d.name, knob: d.knob, reason: d.note || 'the user value could not be read' });
@@ -1940,6 +2003,8 @@ export async function afterSession($, st, plan, failed) {
       reSet: pick('re-set'),
       kept: pick('kept'),
       rules: Object.fromEntries(plan.decisions.filter((d) => d.rule && inForce[d.name] !== undefined).map((d) => [d.name, d.rule])),
+      // a plain note on a window set while the command line could not be read (absent for everyone else)
+      ...(plan.decisions.some((d) => d.name === WINDOW_SWITCH && d.action === 'set' && d.result === 'set' && typeof d.note === 'string') ? { notes: Object.fromEntries(plan.decisions.filter((d) => d.name === WINDOW_SWITCH && d.action === 'set' && d.result === 'set' && typeof d.note === 'string').map((d) => [d.name, d.note])) } : {}),
       window,
       firstSetMs: plan.firstSetMs === null || plan.firstSetMs === undefined ? undefined : plan.firstSetMs,
     });
@@ -2917,6 +2982,13 @@ async function onSessionEnd($, e, next) {
     // the process ends; a resumed session sets its own window
   }
   try {
+    // 0.5.0 WP7 W5: a hint still waiting for its outcome is dropped (neither followed nor ignored); after /clear or a resume its line goes.
+    st.hints.pending.clear();
+    if (st.hints.statusId && e && (e.reason === 'clear' || e.reason === 'resume')) await bounded($, hintClear($), 300);
+  } catch (err) {
+    // the hint only
+  }
+  try {
     // 0.5.0 WP5: the model cards still unwritten (and a write in flight) go out within a short bound.
     const p = cardMirror($, st, true);
     if (p) await bounded($, p, 400);
@@ -3461,6 +3533,12 @@ async function* onStep($, e, next) {
         // the alarm only
       }
       await lifeAfterStep($, st, e, result);
+      try {
+        // 0.5.0 WP7 W5: the hints (a status line, never a model call); bounded and failing open on their own.
+        await bounded($, hintAfterStep($, e, result), LOG_MS * 3);
+      } catch (err) {
+        // the hint only
+      }
     };
     if ((await bounded($, after(), AFTER_MS)) === TIMED_OUT) await logError($, st, 'turn.step.after', timedOut(AFTER_MS, 'result returned unchanged'));
   } catch (err) {
@@ -4751,7 +4829,7 @@ export function createCompactState() {
   // (kept only while a re-stub is armed).
   // 0.4.6 item 4c: `precomputed` per loop: when the engine last precomputed its summary (a precompute this load did
   // not skip), cleared by the loop's next compaction answer.
-  return { loops: new Map(), verify: new Map(), restub: null, restubAuto: new Map(), folders: new Map(), noted: 0, skips: new Map(), stubbed: new Map(), stubbedBy: new Map(), sys: new Map(), afterRound: new Map(), flight: new Map(), precomputed: new Map() };
+  return { loops: new Map(), verify: new Map(), restub: null, restubAuto: new Map(), folders: new Map(), noted: 0, skips: new Map(), defNoted: new Set(), stubbed: new Map(), stubbedBy: new Map(), sys: new Map(), afterRound: new Map(), flight: new Map(), precomputed: new Map() };
 }
 
 // 0.4.1 item 6: a model-spawned fork of a loop (agent.spawn `fork`, type `fork`); this plugin's own keep-alive forks
@@ -5085,7 +5163,44 @@ export async function planCompaction($, st, e, now, guard) {
   // A percent override is the user's window choice too: then the floor is not the plugin's alone.
   const pctSet = typeof (await readRelatedEnv($)).CLAUDE_AUTOCOMPACT_PCT_OVERRIDE === 'string';
   const floorIsOwn = floor !== null && own !== undefined && String(own) === String(floorRaw) && !pctSet;
-  const want = k('window.tokens');
+  let want = k('window.tokens');
+  // 0.5.0 (your values win): an agent definition that sets its own `autoCompactWindow` fixes that agent's compaction
+  // point: its loop is waited for until THAT window (never the cell's value), and the plugin says so once. A teammate
+  // has no skip: the process window is the lower one and Claude Code takes the lowest of the two.
+  if (loop !== 'main') {
+    const agentRec = st.agents.get(loop) || null;
+    const own = await agentOwnWindow($, st, agentRec);
+    const userWin = own.window;
+    if ((own.state === 'plugin' || own.state === 'ignored') && agentRec && cell.kind !== 'teammate' && !st.compact.defNoted.has(`${own.state}:${agentRec.type}`)) {
+      // The cell's hold-back stands as before. An agent of a plugin: its own window cannot be seen. A key Claude Code
+      // ignores: it has no effect. Said once per agent type, never the value.
+      st.compact.defNoted.add(`${own.state}:${agentRec.type}`);
+      const reason = own.state === 'plugin'
+        ? "this agent comes from a plugin: its own autoCompactWindow, if it has one, cannot be seen; the plugin waits for its cell's window as before"
+        : "this agent's autoCompactWindow is not a value Claude Code reads (a plain number of at least 100000): it has no effect; the plugin waits for its cell's window as before";
+      await writeLog($, st, event(sid, loop, agentRec.type, 'lifecycle', 'not-applied', { name: WINDOW_SWITCH, knob: 'window.tokens', reason }));
+    }
+    if (userWin !== null && agentRec) {
+      if (cell.kind === 'teammate') {
+        if (userWin > floor && floorIsOwn) {
+          if (!agentRec.defWindowLogged) {
+            agentRec.defWindowLogged = true;
+            await writeLog($, st, event(sid, loop, agentRec.type, 'lifecycle', 'not-applied', { name: WINDOW_SWITCH, knob: 'window.tokens', reason: "this teammate's agent definition sets its own autoCompactWindow, which the plugin respects; the process window is lower and Claude Code takes the lowest, so the teammate compacts at the process window" }));
+          }
+        } else if ((floor === null || userWin <= floor) && !st.compact.defNoted.has(`t:${agentRec.type}`)) {
+          // its own window is the one in force (at or below the process window): the user's value, said once per agent type
+          st.compact.defNoted.add(`t:${agentRec.type}`);
+          await writeLog($, st, event(sid, loop, agentRec.type, 'lifecycle', 'respected-user-value', { name: WINDOW_SWITCH, knob: 'window.tokens', source: 'agent definition autoCompactWindow', value: null }));
+        }
+      } else {
+        want = userWin;
+        if (!agentRec.defWindowLogged) {
+          agentRec.defWindowLogged = true;
+          await writeLog($, st, event(sid, loop, agentRec.type, 'lifecycle', 'respected-user-value', { name: WINDOW_SWITCH, knob: 'window.tokens', source: 'agent definition autoCompactWindow', value: null }));
+        }
+      }
+    }
+  }
   const loopRec = st.compact.loops.get(loop) || null;
   const lastCtx = loopRec && Number.isFinite(loopRec.ctx) ? loopRec.ctx : null;
   // The model's context window of an agent loop: $.agent.list() contextWindowSize.
@@ -5532,8 +5647,9 @@ async function loopWindow($, st, rec, kind = null, skip = null, now = clock()) {
   // (a value that could not be read, UNKNOWN, is taken as unset: this is a report)
   const related = await readRelatedEnv($);
   const known = (x) => (typeof x === 'string' && x !== UNKNOWN && x.trim() !== '' ? x.trim() : null);
-  const offRaw = known(related.DISABLE_AUTO_COMPACT);
-  if (offRaw !== null && !/^(0|false|no|off)$/i.test(offRaw)) return null;
+  // (auto compaction off by either of the two "off" variables: the same reading, lifecycle relatedIsChoice;
+  // CLAUDE_CODE_DISABLE_1M_CONTEXT is not one: compaction still runs, at the 200K boundary)
+  for (const n of ['DISABLE_AUTO_COMPACT', 'DISABLE_COMPACT']) if (known(related[n]) !== null && relatedIsChoice(n, known(related[n]))) return null;
   let sw = null;
   const raw = await $.env.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW');
   if (typeof raw === 'string' && /^\d{4,7}$/.test(raw.trim())) sw = Number(raw.trim());
@@ -6993,6 +7109,11 @@ const isKaForkSpawn = (e) => !!(e && e.fork === true && e.subagentType === 'fork
 
 async function kaPing($, loop, idle, facts) {
   const cls = ka.classOf(loop);
+  // An idle that already saw a compaction sends nothing: checked before the day claim, so none is spent and no fork window is written.
+  if (typeof idle.icSeenAt === 'number') {
+    kaStop(loop, idle, 'idle-compaction');
+    return;
+  }
   // Project decision: the data folder's daily cap (every session and process together) is claimed
   // first; a cap reached or a count that cannot be read sends nothing.
   const day = await kaDayClaim($, ka.kaConfig(st.cfg).maxPingsPerDay);
@@ -7145,7 +7266,7 @@ async function windowIsOwn($) {
   const raw = env[WINDOW_SWITCH];
   const own = st.sessionPlan ? switchesInForce(st.sessionPlan.decisions)[WINDOW_SWITCH] : undefined;
   const related = await readRelatedEnv($);
-  const off = typeof related.DISABLE_AUTO_COMPACT === 'string' && related.DISABLE_AUTO_COMPACT.trim() !== '' && !/^(0|false|no|off)$/i.test(related.DISABLE_AUTO_COMPACT.trim());
+  const off = ['DISABLE_AUTO_COMPACT', 'DISABLE_COMPACT', 'CLAUDE_CODE_DISABLE_1M_CONTEXT'].some((n) => related[n] === UNKNOWN || relatedIsChoice(n, related[n])); // (a variable that cannot be read counts as set: the cut stays off)
   const pct = typeof related.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE === 'string';
   return { own: typeof raw === 'string' && /^\d{6,7}$/.test(raw) && own !== undefined && String(own) === raw && !pct && !off, raw };
 }
@@ -7467,6 +7588,15 @@ async function onPromptSubmit($, e, next) {
   } catch (err) {
     // keep-alive only
   }
+  try {
+    // 0.5.0 WP7 W5: the person typed: a hint line on the status line goes (in the background, bounded on its own: it never
+    // holds the prompt; nothing when none is shown). A hint still waiting for its outcome now counts as seen by the person:
+    // only the requests after this prompt can be ignores (review F1).
+    for (const p of st.hints.pending.values()) p.prompted = true;
+    if (st.hints.statusId) void hintClear($);
+  } catch (err) {
+    // the hint only
+  }
   const guard = { expired: false };
   let d = null;
   let failed = null;
@@ -7569,9 +7699,12 @@ function kaIdleCompaction(e) {
     // compaction may act (W2 fix round F1); with the setting off the pings go out as before.
     if (e.trigger === 'precompute' && !(st.ic && st.ic.known !== 'off')) return null;
     const idle = st.ka.idles.get('main');
-    if (!idle) return null;
+    // An idle that already saw a compaction is marked once: a later skipped one cannot undo the first.
+    if (!idle || typeof idle.icSeenAt === 'number') return null;
     const at = clock();
     idle.icSeenAt = at;
+    // The stop this idle had before (null when none): a skipped compaction gives it back (kaIdleCompactionSkipped).
+    idle.icPrev = idle.stopped || null;
     kaCancel('main');
     kaStop('main', idle, 'idle-compaction');
     st.life.events.push(kaLog('main', 'ic-seen', { ctx: idle.ctx, idleMs: at - idle.endAt, trigger: e.trigger }));
@@ -7586,9 +7719,13 @@ function kaIdleCompaction(e) {
 async function kaIdleCompactionSkipped($, idle) {
   try {
     if (st.ka.idles.get('main') !== idle || st.ka.turnOpen || typeof idle.icSeenAt !== 'number') return;
+    const prev = idle.icPrev || null;
     delete idle.icSeenAt;
-    idle.stopped = null;
+    delete idle.icPrev;
+    idle.stopped = prev;
     st.ka.stopped.delete(`main|${idle.key}|idle-compaction`);
+    // An idle stopped for another reason before the compaction stays stopped for it: the gate may not work that reason out again.
+    if (prev) return;
     if ((await bounded($, kaArm($, 'main', 'compaction-skipped'), KA_ARM_MS)) === TIMED_OUT) kaStop('main', idle, 'arm-timeout');
   } catch (err) {
     // the idle stays ended: fewer pings, never more
@@ -7597,6 +7734,12 @@ async function kaIdleCompactionSkipped($, idle) {
 
 // session.compact: the summary request's cost is in the figure and in no row (any trigger), before and after `next`.
 async function onCompactionCards($, e, next) {
+  try {
+    // 0.5.0 WP7 W5: a compaction the person asked for follows a shown price-step hint (the outcome is saved in the background).
+    if (e && e.trigger === 'manual' && !e.agentId && st.hints.pending.size) void hintFollowed($);
+  } catch (err) {
+    // the hint only
+  }
   const marked = kaIdleCompaction(e);
   cardUnclean(st, 'compaction');
   const counted = cardStepStart(st); // in flight for the learner too
@@ -7610,7 +7753,283 @@ async function onCompactionCards($, e, next) {
   }
 }
 
+// ---------------------------------------------------------------- hints (0.5.0 WP7 W5)
+// A hint is one text on the status line (`$.ui.status`), never a message to a model: no `additionalContext`, no tool-result
+// context, no `systemMessage`, no prompt, no request, no token. Shown at most once per session, only in an interactive session
+// whose profile is not `safe` or `off`, and only when the figure of the hint is at least the budget (lib/hints.mjs). `price-step`:
+// the first main request above the model's price step starts a figure (what the requests above the step cost over the price
+// below it, from this session's own usage and the effective price table: the learned card first, the seed second); when it
+// reaches the budget the line goes up. Its outcome: `followed` (a compaction the person asked for before the third main request
+// after the line) or `ignored` (the third main request goes out above the step); a prompt clears the line. The state file
+// <data>/hints/state.json holds ids, counts and times only. Everything fails open: a state that cannot be read means no hint, a
+// `$.ui` that is missing or fails is logged once and the request goes on untouched. `$` is a parameter, never stored.
+export function createHintState() {
+  return {
+    sid: null, // the session the per-session fields below belong to (a new id starts them over)
+    state: null, // lib/hints.mjs state (plain data) once read; null = not read yet
+    stateFailed: false, // the read said "cannot tell": no hint this load
+    pending: new Map(), // hint id -> { id, requests, lo, prompted }: shown hints waiting for their outcomes (each id has its resolver)
+    sumUsd: 0, // the plugin's own sum of this session's request costs (when Claude Code gives no session figure)
+    figure: 0, // the price-step figure so far (estimate, USD)
+    seen: null, // { key, step }: the last above-step request's model key and step (for the text)
+    statusId: null, // the hint whose line is on the status line now
+    skipped: new Set(), // `id|reason` already logged this session
+    settled: new Set(), // ids with nothing more to decide this session (shown, asleep, off, ui failed, ...)
+    saving: false,
+    dirty: false,
+  };
+}
+
+const hintLog = (action, fields) => event(lastSessionId, null, null, 'hint', action, fields);
+
+function hintPush($, action, fields) {
+  st.life.events.push(hintLog(action, fields));
+  void bounded($, lifeFlushEvents($, st), AFTER_MS);
+}
+
+function hintSkip($, id, reason) {
+  const key = `${id}|${reason}`;
+  if (st.hints.skipped.has(key) || st.hints.skipped.size > 50) return;
+  st.hints.skipped.add(key);
+  hintPush($, 'skipped', { id, reason });
+}
+
+// Do hints act at all now: levers on, not `safe`, an interactive main session, `hints.enabled`.
+function hintsActive(cfg) {
+  return !!cfg && leversOn(cfg) && !safeMode(cfg) && st.mainKind === 'main-interactive' && hints.hintConfig(cfg).enabled;
+}
+
+const hintFile = () => joinPath(st.dataDir, 'hints', 'state.json');
+
+// The saved state, read once per load (bounded). A file that is not there or does not parse is the empty state; one that exists
+// and cannot be read (or a read that does not return in time) is "cannot tell": null, and no hint.
+async function hintState($) {
+  const H = st.hints;
+  if (H.state) return H.state;
+  if (H.stateFailed || !st.dataDir) return null;
+  try {
+    const t = await bounded($, Promise.resolve().then(() => $.fs.read(hintFile(), { offset: 0, length: 65536 })), LOG_MS);
+    if (t === TIMED_OUT) {
+      H.stateFailed = true;
+      return null;
+    }
+    H.state = hints.parseHintState(typeof t === 'string' ? t : '');
+    return H.state;
+  } catch (err) {
+    if (/ENOENT|ENOTDIR/.test(String((err && (err.code || err.message)) || ''))) {
+      H.state = hints.emptyHintState();
+      return H.state;
+    }
+    H.stateFailed = true;
+    return null;
+  }
+}
+
+// Read-merge-write of the state file (another process may have written meanwhile); one write at a time, bounded, failures
+// ignored. A file that cannot be read is not overwritten.
+async function hintSave($) {
+  const H = st.hints;
+  if (!st.dataDir || !H.state) return;
+  if (H.saving) {
+    H.dirty = true;
+    return;
+  }
+  H.saving = true;
+  try {
+    let rounds = 0;
+    do {
+      H.dirty = false;
+      let disk = null;
+      try {
+        const t = await bounded($, Promise.resolve().then(() => $.fs.read(hintFile(), { offset: 0, length: 65536 })), LOG_MS);
+        if (t === TIMED_OUT) return;
+        disk = typeof t === 'string' ? hints.parseHintState(t) : null;
+      } catch (err) {
+        if (!/ENOENT|ENOTDIR/.test(String((err && (err.code || err.message)) || ''))) return;
+      }
+      H.state = hints.mergeHintStates(disk, H.state);
+      await writeBounded($, hintFile(), hints.serializeHintState(H.state));
+    } while (H.dirty && ++rounds < 3);
+  } catch (err) {
+    // the state is a convenience: the next outcome writes it again
+  } finally {
+    H.saving = false;
+  }
+}
+
+// `$.ui.status(text)`: true when it was called and returned in time; a missing `$.ui`, a throw, a rejection or a hang is false.
+async function hintUi($, text) {
+  try {
+    // an older Claude Code has no `$.ui`: the call throws and is false (the call site is spelled `$.ui.status(...)`, as the engine's checks need)
+    return (await bounded($, Promise.resolve().then(() => $.ui.status(text)), LOG_MS)) !== TIMED_OUT;
+  } catch (err) {
+    return false;
+  }
+}
+
+async function hintClear($) {
+  const H = st.hints;
+  const id = H.statusId;
+  if (!id) return;
+  H.statusId = null;
+  try {
+    if (!(await hintUi($, undefined))) hintSkip($, id, 'ui');
+  } catch (err) {
+    // the line stays until Claude Code redraws it
+  }
+}
+
+async function hintOutcome($, id, outcome) {
+  try {
+    const H = st.hints;
+    if (!H.state) return;
+    const conf = hints.hintConfig(st.cfg);
+    const before = H.state.hints[id];
+    const r = hints.noteOutcome(H.state, id, outcome, clock(), conf);
+    H.state = r.state;
+    if (outcome === 'followed') hintPush($, 'followed', { id });
+    else hintPush($, 'ignored', { id, streak: before ? before.streak + 1 : 1 });
+    if (r.slept) hintPush($, 'sleep', { id, days: conf.sleepDays });
+    hintSaveLater($);
+  } catch (err) {
+    // the hint only
+  }
+}
+
+// The outcome rule of each hint that can be pending: `resolve(p, r)` (r: { prompt, step } of a main request) answers `keep`, `drop`
+// (neither outcome) or `ignored`; `followedByCompaction`: a compaction the person asked for follows it. One entry per hint id, so
+// a second hint's pending notice keeps its own outcome beside this one's.
+const hintResolvers = {
+  'price-step': {
+    followedByCompaction: true,
+    // Requests count toward "ignored" only after the person's next prompt (`prompted`); a request that falls under the step
+    // with no compaction of the person's asking is nobody's doing (neither).
+    resolve(p, r) {
+      if (p.prompted) p.requests += 1;
+      if (!(r.step && r.prompt > p.lo)) return 'drop';
+      return p.requests >= 3 ? 'ignored' : 'keep';
+    },
+  },
+};
+
+async function hintFollowed($) {
+  for (const id of [...st.hints.pending.keys()]) {
+    const res = hintResolvers[id];
+    if (!res || !res.followedByCompaction) continue;
+    st.hints.pending.delete(id);
+    await hintOutcome($, id, 'followed');
+  }
+}
+
+// The state is saved in the background (as the events are, `lifeFlushEvents`): the step's result never waits for a file.
+// `hintSave` catches everything itself.
+const hintSaveLater = ($) => void bounded($, hintSave($), AFTER_MS);
+
+const hintSessionUsd = () => (st.cardAcc && typeof st.cardAcc.lastUsd === 'number' && Number.isFinite(st.cardAcc.lastUsd) ? st.cardAcc.lastUsd : st.hints.sumUsd);
+
+// Tries to show hint `id` with its `figureUsd` and `text`. Not settled while the figure is below the budget (a later request may
+// reach it); every other refusal settles the id for this session.
+async function hintTryShow($, id, figureUsd, text, facts) {
+  const H = st.hints;
+  const conf = hints.hintConfig(st.cfg);
+  const ctx = { interactive: st.mainKind === 'main-interactive', safe: safeMode(st.cfg) };
+  const sessionUsd = hintSessionUsd();
+  const sid = shortId(lastSessionId);
+  const args = { id, figureUsd, sessionUsd, sessionId: sid, now: clock(), conf, ctx };
+  // first without the saved state: the refusals that need no file (and a figure still under the budget) cost no read
+  const pre = hints.mayShow({ ...args, state: hints.emptyHintState() });
+  if (!pre.ok) {
+    hintSkip($, id, pre.reason);
+    if (pre.reason !== 'below-budget') H.settled.add(id);
+    return;
+  }
+  const saved = await hintState($);
+  if (!saved) {
+    hintSkip($, id, 'state');
+    H.settled.add(id);
+    return;
+  }
+  const r = hints.mayShow({ ...args, state: saved });
+  if (!r.ok) {
+    hintSkip($, id, r.reason);
+    H.settled.add(id);
+    return;
+  }
+  if (typeof text !== 'string' || text === '') {
+    hintSkip($, id, 'no-figure');
+    return;
+  }
+  H.settled.add(id);
+  if (!(await hintUi($, text))) {
+    hintSkip($, id, 'ui');
+    return;
+  }
+  H.statusId = id;
+  H.state = hints.noteShown(H.state || saved, id, sid, clock());
+  H.pending.set(id, { id, requests: 0, lo: facts.lo, prompted: false });
+  hintPush($, 'shown', { id, figureUsd: Number(figureUsd.toFixed(2)), budgetUsd: Number(r.budget.toFixed(2)), modelId: facts.key, aboveTokens: facts.lo, factor: facts.factor, source: facts.source });
+  hintSaveLater($);
+}
+
+// turn.step after-phase (bounded by the caller): the request's cost into the session sum; for a main request, the resolution of a
+// shown price-step hint, then the price-step figure and its line. Main loop only; an agent's cost counts in the sum, never in
+// the figure.
+async function hintAfterStep($, e, result) {
+  const H = st.hints;
+  const cfg = st.cfg;
+  if (!e || !hintsActive(cfg)) return;
+  const u = result && result.usage && typeof result.usage === 'object' ? usageOf(result.usage) : null;
+  if (!u) return;
+  if (!lastSessionId) await bounded($, sessionId($), LOG_MS);
+  const sid = shortId(lastSessionId);
+  if (H.sid !== sid) {
+    // a new session (after /clear or a resume the process goes on): the per-session memory starts over, the saved state stays
+    H.sid = sid;
+    H.pending.clear();
+    H.sumUsd = 0;
+    H.figure = 0;
+    H.seen = null;
+    H.statusId = null;
+    H.skipped.clear();
+    H.settled.clear();
+  }
+  const model = typeof e.model === 'string' ? e.model : null;
+  const prices = cfg.stats ? cfg.stats.pricesPerMTok : null;
+  // a request above the model's step is priced at the long prices of the step's own source (review F2), else as the table says
+  const pricing = model ? hints.stepPricing(cfg, model) : null;
+  const usd = pricing ? hints.requestUsd(u, pricing) : model && prices ? costAt(u, model, prices) : null;
+  if (typeof usd === 'number' && Number.isFinite(usd)) H.sumUsd += usd;
+  if (typeof e.agentId === 'string' && e.agentId !== '') return;
+  const prompt = ctxOf(u);
+  const step = pricing ? pricing.step : null;
+  const above = !!step && prompt > step.lo;
+  // each pending hint resolves by its own rule (review F6)
+  for (const [id, p] of [...H.pending]) {
+    const res = hintResolvers[id];
+    if (!res) continue;
+    let verdict = 'keep';
+    try {
+      verdict = res.resolve(p, { prompt, step });
+    } catch (err) {
+      verdict = 'keep';
+    }
+    if (verdict === 'drop' || verdict === 'ignored') H.pending.delete(id);
+    if (verdict === 'ignored') await hintOutcome($, id, 'ignored');
+  }
+  if (H.settled.has('price-step') || !above || !(typeof usd === 'number' && Number.isFinite(usd))) return;
+  // the id the plugin names a model by; a model with no such key gets no line (its raw id could carry an account number: I7)
+  const key = mc.cardKey(model);
+  if (!key) return;
+  H.figure += hints.requestExtra(u, pricing);
+  H.seen = { key, step };
+  const text = hints.priceStepText({ modelId: key, step, figureUsd: H.figure });
+  await hintTryShow($, 'price-step', H.figure, text, { key: clip(key, 60), lo: step.lo, factor: Number(step.factor.toFixed(1)), source: step.source });
+}
+
 // Test seams.
+export function hintResolversForTest() {
+  return hintResolvers;
+}
 export function kaStateForTest() {
   return st.ka;
 }

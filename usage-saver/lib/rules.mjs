@@ -168,7 +168,8 @@ export function composeRules({ knobs, pieces, shaping, packText }) {
   // The code lines go to cells without a pack. Where they are on, level `strong` drops its `scope` line: the code
   // lines already say what the task covers and no more, so the two would state it twice.
   const code = pack === 'none' && CODE_LEVELS.includes(k.code) && k.code !== 'off' ? k.code : 'off';
-  const strong = strongLinesFor({ level, strongLines: k.strongLines, pack }).filter((id) => code === 'off' || id !== 'scope');
+  // A user's own `rules.strongLines` (knobs.keepScope) keeps it: their list is sent as they wrote it.
+  const strong = strongLinesFor({ level, strongLines: k.strongLines, pack }).filter((id) => code === 'off' || k.keepScope === true || id !== 'scope');
   const longAgent = longAgentLinesFor(k.longAgentLines);
   const roles = roleLinesFor(k.roleLines);
   const L = [];
@@ -220,10 +221,13 @@ export function composeAddOn({ pieces, longAgentLines, sentLongAgent }) {
   return { text: [need(pieces, 'addOnHeader')[0], ...fresh.map((id) => la[LONG_AGENT_IDS.indexOf(id)])].join('\n'), lines: fresh };
 }
 
-// The four knob values the texts read, from a policy resolution (policy.resolveCell().knobs).
+// The knob values the texts read, from a policy resolution (policy.resolveCell().knobs). `keepScope`: the user set
+// `rules.strongLines` themselves (its source is neither the default nor a shipped rule), so the `scope` line stays.
 export function rulesKnobs(knobs) {
   const v = (p) => (knobs && knobs[p] ? knobs[p].value : undefined);
-  return { level: v('rules.level'), strongLines: v('rules.strongLines'), longAgentLines: v('rules.longAgentLines'), pack: v('rules.pack'), roleLines: v('rules.roleLines'), code: v('rules.code') };
+  const src = knobs && knobs['rules.strongLines'] ? String(knobs['rules.strongLines'].source) : 'default';
+  const keepScope = src !== 'default' && !src.startsWith('standard:') && !src.startsWith('strong:') && !src.startsWith('constraint:');
+  return { level: v('rules.level'), strongLines: v('rules.strongLines'), longAgentLines: v('rules.longAgentLines'), pack: v('rules.pack'), roleLines: v('rules.roleLines'), code: v('rules.code'), keepScope };
 }
 
 // The rule that set each of those knobs, for telemetry ({ knob: source }).

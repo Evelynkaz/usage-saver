@@ -66,10 +66,17 @@
     },
     {
       "id": "code-lines-readers",
-      "when": { "agentType": "explore|Explore|plan|Plan|review|Review|verif|Verif|critic|Critic|research|Research|guide|Guide|search|Search" },
+      "when": { "agentType": "explore|Explore|plan|Plan|review|Review|verif|Verif|critic|Critic|research|Research|guide|Guide|search|Search|audit|Audit|architect|Architect|analyst|Analyst" },
       "set": { "rules.code": "off" },
       "grade": "DM",
       "basis": "agents that only read, plan or check write no code, so they get no code lines; the main session and agents that build keep them. The lines cost a little where no code is written and showed no harm on small coding tasks"
+    },
+    {
+      "id": "code-lines-builders",
+      "when": { "agentType": "implement|Implement|execut|Execut|fixer|Fixer|builder|Builder|engineer|Engineer|developer|Developer|coder|Coder" },
+      "set": { "rules.code": "min" },
+      "grade": "DM",
+      "basis": "an agent whose type or name says it writes code keeps the code lines even when its name also holds a reader word (plan-executor, review-fixer); the match is on the name, so it follows the rule above"
     },
     {
       "id": "teams-ttl",

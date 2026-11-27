@@ -13,11 +13,22 @@ import * as compat from '../lib/compat.mjs';
 import * as compact from '../lib/compact.mjs';
 import * as rulesLib from '../lib/rules.mjs';
 import * as modelcard from '../lib/modelcard.mjs';
+import * as telemetry from '../lib/telemetry.mjs';
+import * as hints from '../lib/hints.mjs';
 
 // The config with the data folder's learned model cards laid over its `models` table (WP5 section 2.5), so a cell built
 // from a model id reads its learned class and says where it came from. One read of the card files per call; fail open:
 // no folder, no card, a corrupt file or any throw leaves the config as it is. Never prints anything of a file (I7).
-export function cardConfig(cfg, explicit, dataDir) {
+export function cardConfig(cfg, explicit, dataDir, cards = null) {
+  try {
+    return modelcard.withCards(cfg, explicit || {}, cards || cardsOfDir(dataDir), { now: Date.now(), ccVersion: null });
+  } catch (e) {
+    return cfg;
+  }
+}
+
+// The valid card files of a data folder (`[]` for none, a corrupt, oversized or unreadable file, or no folder).
+export function cardsOfDir(dataDir) {
   try {
     const listDir = (d) => {
       try {
@@ -26,10 +37,9 @@ export function cardConfig(cfg, explicit, dataDir) {
         return null;
       }
     };
-    const cards = modelcard.scriptCards(dataDir, { readText: (f) => io.readTextBounded(f, 4 * modelcard.MAX_CARD_BYTES), listDir });
-    return modelcard.withCards(cfg, explicit || {}, cards, { now: Date.now(), ccVersion: null });
+    return modelcard.scriptCards(dataDir, { readText: (f) => io.readTextBounded(f, 4 * modelcard.MAX_CARD_BYTES), listDir });
   } catch (e) {
-    return cfg;
+    return [];
   }
 }
 
@@ -354,6 +364,7 @@ export function switchesView(r, pol, dataDir, env) {
       else if (d && d.action === 'inherited') who = `inherited from ${d.source || 'another process'}: left alone`;
       else if (v !== undefined) who = 'set outside this plugin';
       L.push(`    ${sw.name} = ${v === undefined ? '(unset)' : lifecycle.safeValue(v)}  ${who}`);
+      if (d && d.action === 'set' && d.result === 'set' && typeof d.note === 'string' && d.note) L.push(`      note: ${d.note}`);
     }
   }
   const c = r.config;
@@ -480,6 +491,88 @@ export function cellFromFlags(flags, cfg, env = null) {
     if (!policy.packsEnabledOf(cfg).includes('hunter')) notes.push('--hunter: the hunter pack is off, so no hunter evidence is gathered and this changes nothing; /usage-saver:profile pack hunter on turns it on');
   }
   return { cell: policy.makeCell(facts, cfg), notes };
+}
+
+// WP5 round 6b (plan section 11): the four lines `profile cell` prints after the cell, what is known about the model:
+//   model:  its key, where the key came from, family, class and where the class came from, window and where it came from
+//   card:   the learned card of the data folder (or none), what Claude Code was seen to know, the compaction point
+//   price:  the effective price per MTok and its source, or why there is none
+//   gates:  the stub answer, the keep-alive guard, the session window the policy asks for
+// `cell` is the cell of the flags, `eff` the effective config (`withCards`: user > learned > seed), `shipped` the shipped
+// `models` table, `cards` the data folder's cards. Words, numbers and the user's own `--model` flag only (I7): an ARN
+// is named "an ARN", a card contributes its key, numbers, enum words and version.
+export function modelLines({ flags, cell, eff, cards, r, pol, env }) {
+  const L = [];
+  const key = cell.model || null;
+  const raw = typeof flags.model === 'string' ? flags.model.trim() : null;
+  const shipped = r.defaults && r.defaults.models ? r.defaults.models : {};
+  const card = key ? cards.find((c) => c.key === key) || null : null;
+  const facts = modelcard.cardFacts(card);
+  const lc = card && card.card && typeof card.card === 'object' ? card.card : null;
+  const now = { now: Date.now(), ccVersion: null };
+  const cardState = card ? modelcard.effective(card, now) : 'none';
+  // where the key came from
+  let from;
+  if (!key) from = 'no --model given';
+  else if (raw && policy.aliasModel(raw, eff.models, env)) from = `alias ${raw.toLowerCase()}`;
+  else if (raw && raw.toLowerCase() !== key) from = /^arn:/i.test(raw) ? 'spelling of an ARN' : /^projects\//i.test(raw) ? 'spelling of a resource path' : `spelling of ${core.clip(raw, 80)}`;
+  else {
+    const seed = policy.resolveModelId(key, shipped);
+    from = !seed || !Object.prototype.hasOwnProperty.call(shipped, seed) ? 'not in the models table' : seed === key ? 'seed' : `contains ${seed} (seed lookup only)`;
+  }
+  const clsSource = { table: 'table', learned: `learned${cell.classStale ? ', stale' : ''}`, user: 'user', hint: 'hint' }[cell.classSource] || 'not learned yet';
+  // the window: observed by Claude Code (the card), else the shipped table's (seed)
+  let window = facts.window;
+  let windowFrom = 'observed';
+  if (window === null && key) {
+    window = policy.seedWindow({ id: key, oneM: cell.oneM === true }, eff.models, env, shipped);
+    windowFrom = 'seed';
+  }
+  L.push(`model: ${key || 'unknown'} (${from}) · family ${cell.family || 'unknown'} · class ${cell.class} (${clsSource}) · window ${window === null ? 'unknown' : `${window} (${windowFrom})`}`);
+  // the card
+  let cardText = 'none in this data folder';
+  if (card) cardText = lc ? `${lc.status} ${lc.source} card from ${lc.n} intervals on Claude Code ${lc.ccVersion || 'an unknown version'}, read share ${Number((lc.cr / lc.in).toPrecision(4))}` : 'no price learned yet (start observation only)';
+  const k = facts.ccKnows;
+  const knows = k.price === false ? "priced at another model's rates" : k.window === false || k.label === false ? 'unknown model' : lc && lc.source === 'cc-default' ? "priced at another model's rates" : k.window === true || k.price === true || k.label === true ? 'knows it' : 'not observed';
+  L.push(`card: ${cardText} · Claude Code: ${knows} · compaction at ${facts.threshold === null ? 'unknown' : facts.threshold}`);
+  // the price
+  const p = key ? telemetry.priceFor(key, eff.stats && eff.stats.pricesPerMTok) : null;
+  const psrc = p ? modelcard.priceSourceOf(eff, r.explicit, key) : 'none';
+  const num = (x) => String(Number(Number(x).toPrecision(6)));
+  const cardOf = (c) => `input ${num(c.input)}, 5m write ${num(c.cacheWrite5m)}, 1h write ${num(c.cacheWrite1h)}, cache read ${num(c.cacheRead)}, output ${num(c.output)}`;
+  if (p) {
+    const lp = p.longPrompt && Number.isFinite(p.longPrompt.abovePromptTokens) ? p.longPrompt : null;
+    L.push(`price per MTok: ${cardOf(p)}${lp ? `; above ${lp.abovePromptTokens} prompt tokens: ${cardOf(lp)}` : ''} (${psrc === 'none' ? 'seed' : psrc})`);
+  } else L.push(cardState === 'cc-default' ? "price: Claude Code prices it at another model's rates (not used)" : 'price: not learned yet');
+  // the gates
+  const failed = card && card.stub && typeof card.stub === 'object' ? Object.entries(card.stub).filter(([, e]) => e && e.verdict === 'failed').map(([v]) => v) : [];
+  const gate = key ? modelcard.stubGate(key, eff, card, null) : { ok: false };
+  const stub = failed.length ? `failed on ${failed.join(', ')}` : gate.ok ? (gate.reason === 'extra' ? 'your stubModelsExtra' : 'probed') : 'not probed: native summary only';
+  const keep = p ? `priced (${psrc === 'none' ? 'seed' : psrc})` : cardState === 'cc-default' || k.price === false || k.window === false || k.label === false ? 'no price: no ping' : modelcard.boundAllowed(facts) ? 'price-page bound (Claude Code prices it)' : 'price-page bound once Claude Code prices it';
+  L.push(`gates: stub answer ${stub}; keep-alive ${keep}; session window ${sessionWindowText({ flags, eff, r, pol, env })}`);
+  return L;
+}
+
+// The session window the policy asks for this model as a main session (kind from `--kind` when it is a main kind, else
+// main-interactive; agent teams from `--teams`): "<N> (<rule>)" or "none: <why>".
+function sessionWindowText({ flags, eff, r, pol, env }) {
+  try {
+    const kind = typeof flags.kind === 'string' && policy.KINDS.includes(flags.kind) && flags.kind.startsWith('main') ? flags.kind : 'main-interactive';
+    const teams = flags.teams === true;
+    const { cell } = cellFromFlags({ ...flags, kind, teams: teams || undefined }, eff, env);
+    const res = policy.resolveCell({ cell, cfg: r.config, defaults: r.defaults, explicit: r.explicit, shipped: pol.shipped, overlay: pol.overlay });
+    if (!res.active) return `none: ${res.inactiveReason}`;
+    let teammateKnobs = null;
+    const tcell = teams ? lifecycle.teammateWindowCell(r.config) : null;
+    if (tcell) {
+      const tr = policy.resolveCell({ cell: tcell, cfg: r.config, defaults: r.defaults, explicit: r.explicit, shipped: pol.shipped, overlay: pol.overlay });
+      if (tr.active) teammateKnobs = tr.knobs;
+    }
+    const w = lifecycle.windowChoice({ mainCell: cell, mainKnobs: res.knobs, teams, teammateKnobs });
+    return typeof w.value === 'number' ? `${w.value} (${w.rule || 'the policy'})` : `none: ${w.reason}`;
+  } catch (e) {
+    return 'none: not resolved';
+  }
 }
 
 // The rule `set-cell` appends, from the flags and the knob=value words.
@@ -770,10 +863,13 @@ export function main(argv = process.argv.slice(2), env = process.env, readStdinT
     }
     const { r, pol } = loadAll(dataDir, env);
     if (args.action === 'cell') {
-      const { cell, notes } = cellFromFlags(args.flags, cardConfig(r.config, r.explicit, dataDir), env);
+      const cards = cardsOfDir(dataDir);
+      const eff = cardConfig(r.config, r.explicit, dataDir, cards);
+      const { cell, notes } = cellFromFlags(args.flags, eff, env);
       const res = policy.resolveCell({ cell, cfg: r.config, defaults: r.defaults, explicit: r.explicit, shipped: pol.shipped, overlay: pol.overlay });
       out.push(...notes.map((n) => `note: ${n}`));
       out.push(policy.formatCell(res, { steps: STEP_DONE }));
+      out.push(...modelLines({ flags: args.flags, cell, eff, cards, r, pol, env }));
       for (const e of [...r.errors, ...pol.errors]) out.push(`config problem: ${e}`);
     } else if (args.action === 'table') {
       out.push(policy.formatGrid({ cfg: r.config, defaults: r.defaults, explicit: r.explicit, shipped: pol.shipped, overlay: pol.overlay }));
@@ -792,7 +888,11 @@ export function main(argv = process.argv.slice(2), env = process.env, readStdinT
       for (const e of [...r.errors, ...pol.errors]) out.push(`config problem: ${e}`);
     } else if (args.action !== 'set-cell') {
       out.push(describe(r, pol, dataDir, env));
-      if (args.action === 'show') out.push(...switchesView(r, pol, dataDir, env));
+      if (args.action === 'show') {
+        // 0.5.0 WP7 W5: one line on the hints (the status-line notices), in plain words.
+        out.push(core.leversOn(r.config) ? hints.hintsLine(r.config, { safe: core.safeMode(r.config) }) : 'hints: off (the plugin is off)');
+        out.push(...switchesView(r, pol, dataDir, env));
+      }
     }
     if (args.fallback) out.push(`note: this is the fallback of /usage-saver:profile for a session where the plugin's mod is not loaded: it only shows (arguments are never handed to a shell). To change a setting, run in a terminal: node ${path.join(io.PLUGIN_ROOT, 'scripts', 'profile.mjs')} <arguments>`);
   } catch (e) {

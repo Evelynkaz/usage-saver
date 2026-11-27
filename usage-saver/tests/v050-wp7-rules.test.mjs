@@ -164,6 +164,78 @@ test('policy: agents that only read (explore, plan, review, verify, critic, rese
   }
 });
 
+test('policy: the readers rule also takes the capital forms and audit, architect, analyst names, in both profiles; the built-in types stay as they are', () => {
+  for (const prof of ['standard', 'strong']) {
+    for (const agentType of ['Auditor', 'security-auditor', 'code-Audit', 'Architect', 'system-architect', 'Analyst', 'data-analyst', 'PlanReader', 'Verifier', 'Critic', 'Researcher', 'ReviewBot', 'Searcher', 'Guide', 'Explorer']) {
+      const k = codeOf({ model: FABLE, kind: 'subagent-oneshot', agentType }, { profile: prof });
+      assert.equal(k.value, 'off', `${prof} ${agentType}`);
+      assert.equal(k.source, 'standard:code-lines-readers', `${prof} ${agentType}`);
+    }
+    for (const agentType of ['Explore', 'Plan', 'claude-code-guide']) assert.equal(codeOf({ model: FABLE, kind: 'subagent-oneshot', agentType }, { profile: prof }).value, 'off', `${prof} ${agentType}`);
+    assert.equal(codeOf({ model: FABLE, kind: 'subagent-oneshot', agentType: 'general-purpose' }, { profile: prof }).value, 'min', prof);
+  }
+});
+
+test('policy: rule code-lines-builders (after the readers rule) gives min to agent types and names with implement, execut, fixer, builder, engineer, developer, coder in both capitalisations', () => {
+  const ids = SHIPPED.standard.rules.map((r) => r.id);
+  assert.ok(ids.indexOf('code-lines-builders') > ids.indexOf('code-lines-readers'), 'after the readers rule');
+  const rule = SHIPPED.standard.rules.find((r) => r.id === 'code-lines-builders');
+  assert.deepEqual(rule.set, { 'rules.code': 'min' });
+  assert.equal(rule.when.agentType, 'implement|Implement|execut|Execut|fixer|Fixer|builder|Builder|engineer|Engineer|developer|Developer|coder|Coder');
+  assert.ok(!/\d|\.mjs|WP|\bF\d/.test(rule.basis), 'no counts or internal names in the basis');
+  for (const prof of ['standard', 'strong']) {
+    for (const agentType of ['plan-executor', 'Plan-Executor', 'review-fixer', 'ReviewFixer', 'implementer', 'Implementer', 'search-implement', 'executor', 'Executor', 'bug-fixer', 'Fixer', 'builder', 'Builder', 'research-builder', 'engineer', 'Engineer', 'verify-engineer', 'developer', 'Developer', 'review-developer', 'coder', 'Coder', 'explore-coder', 'plan-Coder']) {
+      for (const kind of ['subagent-oneshot', 'teammate']) {
+        const k = codeOf({ model: FABLE, kind, agentType }, { profile: prof });
+        assert.equal(k.value, 'min', `${prof} ${kind} ${agentType}`);
+        assert.equal(k.source, 'standard:code-lines-builders', `${prof} ${kind} ${agentType}`);
+      }
+    }
+    // A teammate is matched by its name too.
+    // (a teammate's hook agent_type is its name: the `agentType` condition tests it as typeOrName)
+    assert.equal(codeOf({ model: FABLE, kind: 'teammate', typeOrName: 'plan-executor' }, { profile: prof }).value, 'min', `${prof} name`);
+    assert.equal(codeOf({ model: FABLE, kind: 'teammate', typeOrName: 'Reviewer-fixer' }, { profile: prof }).value, 'min', `${prof} name`);
+    assert.equal(codeOf({ model: FABLE, kind: 'teammate', typeOrName: 'data-analyst' }, { profile: prof }).value, 'off', `${prof} name`);
+    // Unchanged: the built-in types and a plain reader name.
+    for (const agentType of ['Explore', 'Plan', 'claude-code-guide', 'code-reviewer', 'verifier']) assert.equal(codeOf({ model: FABLE, kind: 'subagent-oneshot', agentType }, { profile: prof }).value, 'off', `${prof} ${agentType}`);
+    assert.equal(codeOf({ model: FABLE, kind: 'subagent-oneshot', agentType: 'general-purpose' }, { profile: prof }).value, 'min', prof);
+  }
+  // A user's own value still wins over the shipped rule.
+  const off = codeOf({ model: FABLE, kind: 'subagent-oneshot', agentType: 'plan-executor' }, { fileText: JSON.stringify({ version: 2, rules: { code: 'off' } }) });
+  assert.deepEqual([off.value, off.source], ['off', 'config.json']);
+  // The safe profile keeps the lines off for a builder.
+  assert.equal(codeOf({ model: FABLE, kind: 'subagent-oneshot', agentType: 'plan-executor' }, { profile: 'safe' }).value, 'off');
+});
+
+test('compose: a user-set strongLines keeps the scope line with the code lines on (keepScope); the shipped default drops it', () => {
+  const both = compose({ level: 'strong', strongLines: ['tools', 'scope'], code: 'min', keepScope: true });
+  assert.deepEqual(both.lines.strong, ['tools', 'scope']);
+  assert.ok(both.text.includes(pieces.strong[0]) && both.text.includes(pieces.strong[1]));
+  assert.ok(both.text.endsWith(pieces.codeMin.join('\n')));
+  assert.deepEqual(compose({ level: 'strong', strongLines: ['tools', 'scope'], code: 'min' }).lines.strong, ['tools']);
+  assert.deepEqual(compose({ level: 'strong', strongLines: ['tools', 'scope'], code: 'min', keepScope: false }).lines.strong, ['tools']);
+  // rulesKnobs reads it from the source of the knob.
+  const keep = (fileText, prof = 'strong') => rules.rulesKnobs(resolve({ model: FABLE, kind: 'main-interactive', effort: 'max' }, { profile: prof, fileText }).knobs).keepScope;
+  assert.equal(keep(undefined), false);
+  assert.equal(keep(JSON.stringify({ version: 2, rules: { strongLines: ['tools', 'scope'] } })), true);
+  assert.equal(keep(undefined, 'standard'), false);
+});
+
+test('a user rules.strongLines [tools, scope] under STRONG with the code lines on sends both lines and the event says so; the shipped STRONG default drops scope; a re-send keeps what was sent', () => {
+  const strongCfg = (rules_ = {}) => ({ USAGE_SAVER_CONFIG: JSON.stringify({ version: 2, profile: 'strong', rules: rules_ }), CLAUDE_CODE_ENTRYPOINT: 'cli' });
+  const mine = textOf(sessionStart({ model: FABLE, effort: { level: 'max' } }, strongCfg({ strongLines: ['tools', 'scope'] })));
+  assert.ok(mine.includes([pieces.strong[0], pieces.strong[1], ...pieces.codeMin].join('\n')), 'tools, scope, then the code lines');
+  assert.deepEqual(lastInjected().lines.strong, ['tools', 'scope']);
+  assert.equal(lastInjected().lines.code, 'min');
+  const dflt = textOf(sessionStart({ session_id: 'sess-d', model: FABLE, effort: { level: 'max' } }, strongCfg()));
+  assert.ok(dflt.includes(pieces.strong[0]) && !dflt.includes(pieces.strong[1]));
+  assert.deepEqual(lastInjected().lines.strong, ['tools']);
+  // After a compaction the same text goes again.
+  const again = h.runHook('session-start', { session_id: 'sess-1', cwd: base, hook_event_name: 'SessionStart', source: 'compact', model: FABLE, effort: { level: 'max' } }, ctxWith(strongCfg({ strongLines: ['tools', 'scope'] })));
+  assert.ok(textOf(again), 'the re-send sends text');
+  assert.ok(textOf(again).includes(pieces.strong[1]), 'the re-send keeps the scope line');
+});
+
 test('policy: STRONG gives min to the main session and to a general-purpose agent, off to Explore; safe gives off everywhere, whatever a user key says', () => {
   assert.equal(codeOf({ model: FABLE, kind: 'main-interactive', effort: 'xhigh' }, { profile: 'strong' }).value, 'min');
   assert.equal(codeOf({ model: FABLE, kind: 'subagent-oneshot', agentType: 'general-purpose' }, { profile: 'strong' }).value, 'min');
@@ -302,12 +374,20 @@ test('doctor: one row "code lines" for on, off and a user text; ok for on and of
     const on = rowOf(null);
     assert.equal(on.level, 'ok');
     assert.match(on.detail, /min \(3 lines, 485 chars, about 162 tokens\)/);
-    assert.match(on.detail, /never trim input handling, error handling, security checks, accessibility, tests or anything the task asks for/);
+    assert.match(on.detail, /The notes say that nothing in them trims input handling, error handling, security checks, accessibility, tests or anything the task asks for/);
+    assert.doesNotMatch(on.detail, /They never trim/);
     assert.match(on.detail, /\/usage-saver:profile set rules\.code off/);
     const off = rowOf({ version: 2, rules: { code: 'off' } });
     assert.equal(off.level, 'ok');
     assert.match(off.detail, /^off/);
     assert.match(off.detail, /\/usage-saver:profile set rules\.code min/);
+    // Under the safe profile the knob is forced off: no advice that does nothing there.
+    for (const cfgSafe of [{ version: 2, profile: 'safe' }, { version: 2, profile: 'safe', rules: { code: 'min' } }]) {
+      const safe = rowOf(cfgSafe);
+      assert.equal(safe.level, 'ok');
+      assert.match(safe.detail, /^off \(safe mode keeps the code lines off; rules\.code is not used there\)/);
+      assert.doesNotMatch(safe.detail, /On:|profile set rules\.code/);
+    }
     for (const rules_ of [{ text: 'mine' }, { textFile: '/tmp/none.txt' }]) {
       const own = rowOf({ version: 2, rules: rules_ });
       assert.equal(own.level, 'note');
@@ -322,5 +402,8 @@ test('NOTICE credits the code lines (ponytail entry) and the crewcut idea; no fi
   const t = fs.readFileSync(path.join(ROOT, 'NOTICE'), 'utf8');
   assert.match(t, /config\/rules\/code-min\.txt/);
   assert.doesNotMatch(t, /code-full/);
+  assert.match(t, /No ponytail file or code is reproduced; a few short phrases of its ruleset are shared\./);
+  assert.doesNotMatch(t, /No ponytail text or code is reproduced/);
+  assert.match(t, /Not taken: the persona, the levels, the Band, /);
   assert.match(t, /HermitOS\/crewcut \(MIT\): the note of what was left out only when code was\s+left out\./);
 });

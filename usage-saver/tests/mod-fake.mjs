@@ -14,7 +14,7 @@ const P = (p) => String(p).replace(/\\/g, '/');
 // (B3: fs.stat, the Read shaping's size check.)
 // (B9: state.get / state.set, the refuse-once marker; session.append, the note to a running agent.)
 // (B9b: model.fork, the main loop's keep-alive ping; agent.spawn, a subagent's.)
-export const MOD_METHODS = ['env.get', 'env.set', 'fs.read', 'fs.write', 'fs.list', 'fs.stat', 'agent.list', 'process.hookEnv', 'settings.read', 'session.id', 'session.messages', 'session.root', 'session.cwd', 'session.model', 'session.usage', 'session.version', 'session.info', 'session.compact', 'session.append', 'state.get', 'state.set', 'fs.exists', 'clock.after', 'model.fork', 'agent.spawn'];
+export const MOD_METHODS = ['env.get', 'env.set', 'fs.read', 'fs.write', 'fs.list', 'fs.stat', 'agent.list', 'process.hookEnv', 'settings.read', 'session.id', 'session.messages', 'session.root', 'session.cwd', 'session.model', 'session.usage', 'session.version', 'session.info', 'session.compact', 'session.append', 'state.get', 'state.set', 'fs.exists', 'clock.after', 'model.fork', 'agent.spawn', 'ui.status'];
 
 // Engine timers in tests run 200 times faster than asked (a 2 s deadline fires after 10 ms).
 export const CLOCK_SCALE = 200;
@@ -61,10 +61,14 @@ export function apiFor($, e, attachments = {}) {
 // effort `forkEffort`); `spawnImpl(args)` answers $.agent.spawn (default: a deny); `rateLimits` what $.session.usage()
 // reports; `manualTimers`: a $.clock.after wait longer than 10 s is not run by itself, it is listed in `timers` for the
 // test to fire (shorter ones, the hooks' deadlines, run as before).
-export function fake({ root = '/plugin', env = {}, files = {}, dirs = {}, agents = [], rows = {}, defaults = DEFAULTS, policies = SHIPPED_POLICIES, settings = {}, model = 'claude-haiku-5-5', hookEnv = { CLAUDE_PID: '4242' }, deny = {}, windowSource = null, existing = ['/data'], info = { transcriptPath: '/proj/sess-1.jsonl' }, compactImpl = null, state = new Map(), appendImpl = null, cwd = null, apiImpl = null, forkImpl = null, forkCtx = 60000, forkEffort = 'medium', spawnImpl = null, rateLimits = [], manualTimers = false, ctxWindow = 1000000, threshold = undefined, modelLabel = undefined, autoOn = undefined, cost = undefined } = {}) {
+export function fake({ root = '/plugin', env = {}, files = {}, dirs = {}, agents = [], rows = {}, defaults = DEFAULTS, policies = SHIPPED_POLICIES, settings = {}, model = 'claude-haiku-5-5', hookEnv = { CLAUDE_PID: '4242' }, deny = {}, windowSource = null, existing = ['/data'], info = { transcriptPath: '/proj/sess-1.jsonl' }, compactImpl = null, state = new Map(), appendImpl = null, cwd = null, apiImpl = null, forkImpl = null, forkCtx = 60000, forkEffort = 'medium', spawnImpl = null, rateLimits = [], manualTimers = false, ctxWindow = 1000000, threshold = undefined, modelLabel = undefined, autoOn = undefined, cost = undefined, ui = false } = {}) {
   const store = { [P(`${root}/config/defaults.json`)]: JSON.stringify(defaults), [P(`${root}/.claude-plugin/plugin.json`)]: JSON.stringify({ name: 'usage-saver', version: '0.2.1' }) };
   for (const [f, text] of Object.entries(policies || {})) store[P(`${root}/config/${f}`)] = text;
   for (const [k, v] of Object.entries(files)) store[P(k)] = v;
+  // 0.5.0 WP5 round 7: the command line of the process, which the mod reads for a `--autocompact` flag: a plain `claude`
+  // by default (for the pid `hookEnv` names); a test overrides the file, or removes it with `null`.
+  if (hookEnv && typeof hookEnv.CLAUDE_PID === 'string' && !(`/proc/${hookEnv.CLAUDE_PID}/cmdline` in files)) store[P(`/proc/${hookEnv.CLAUDE_PID}/cmdline`)] = 'claude\0';
+  for (const [k, v] of Object.entries(files)) if (v === null) delete store[P(k)];
   const dirMap = Object.fromEntries(Object.entries(dirs).map(([k, v]) => [P(k), v]));
   const written = {};
   const calls = {};
@@ -257,6 +261,18 @@ export function fake({ root = '/plugin', env = {}, files = {}, dirs = {}, agents
       return spawnImpl ? spawnImpl(args) : { deny: 'no spawn in this fake' };
     },
   };
+  // 0.5.0 WP7 W5: `ui: true` adds `$.ui.status(text)` (an older Claude Code has no `$.ui`: the default); every text it was
+  // given is in `statuses`, in order (`undefined` = the line was cleared). `ui: { status }` runs that function too.
+  const statuses = [];
+  if (ui) {
+    $.ui = {
+      status: (t) => {
+        count('ui.status');
+        statuses.push(t);
+        return ui && typeof ui.status === 'function' ? ui.status(t) : undefined;
+      },
+    };
+  }
   // The live keep-alive timers (not cancelled, not fired); `fire()` runs the next one.
   const liveTimers = () => timers.filter((t) => !t.cancelled && !t.fired);
   const fire = async (pick) => {
@@ -266,7 +282,7 @@ export function fake({ root = '/plugin', env = {}, files = {}, dirs = {}, agents
     await t.fn();
     return t;
   };
-  return { $, written, calls, reads, env: envState, sets, state, appended, forks, spawns, timers, liveTimers, fire };
+  return { $, written, calls, reads, env: envState, sets, state, appended, forks, spawns, timers, liveTimers, fire, statuses };
 }
 
 const never = () => new Promise(() => {});
