@@ -37,10 +37,49 @@ function evaluate(o, facts, patch = null) {
   const rk = patch ? { ...res.knobs, ...Object.fromEntries(Object.entries(patch).map(([p, [value, source]]) => [p, { ...res.knobs[p], value, source }])) } : res.knobs;
   const knobs = {};
   for (const p of policy.KNOB_PATHS) knobs[p] = [rk[p].value, rk[p].source];
-  const k = rules.rulesKnobs(rk);
+  // 0.5.0 WP7 W4: the rules text is compared as 0.4.6 had it. Two declared text changes are undone before hashing: the
+  // three code lines (`rules.code`, a knob 0.4.6 did not have: composed with it off, and left out of the digest below)
+  // and the public wording of line 2 ("The user prefers", was "The operator prefers"; the hunter pack keeps its own).
+  const k = { ...rules.rulesKnobs(rk), code: 'off' };
   const packText = k.pack === 'hunter-v2' ? core.buildRuleBlock(o.cfg) : null;
   const shaping = { bash: !!o.cfg.shape.bash.enabled, read: !!o.cfg.shape.read.enabled };
-  return { cell, active: res.active, knobs, text: sha256(rules.composeRules({ knobs: k, pieces, shaping, packText }).text) };
+  const text046 = rules.composeRules({ knobs: k, pieces, shaping, packText }).text.replace('\n- The user prefers decide-then-act', '\n- The operator prefers decide-then-act');
+  return { cell, active: res.active, knobs, text: sha256(text046) };
+}
+
+// 0.5.0 WP7 A3 (headless deferral): the 0.4.6 rule `headless-main` set `prefix.toolDiet` off for a headless main; the rule is
+// gone and `base`'s `defer` holds. One declared change: a main-headless cell whose diet resolves [defer, standard:base] is
+// compared as it was in 0.4.6 ([off, standard:headless-main]); under `safe` the value stays off and only its source changes
+// ([off, constraint:safe] now: the constraint acts, the rule that set the same value is gone). Anything else about the diet
+// still has to match 0.4.6. `declared.headless` counts the cells normalised. Listed by pack-compare as differences of
+// `prefix.toolDiet`.
+const declared = { headless: 0 };
+//
+// 0.5.0 WP7 W4: a second declared change of the same cells: STANDARD's rule `headless-lite` gives a main-headless cell the lite
+// block whatever its class, so `rules.level` of such a cell is [lite, standard:headless-lite] (class r025: was
+// [full, standard:r025-rules]; other classes: [lite, standard:base]) and, in STRONG, an r025 cell no other rule moves is
+// [full, strong:headless-full-r025] (the same value as 0.4.6, the source was standard:r025-rules). Compared as 0.4.6 had them.
+// `declared.headlessLevel` counts the cells normalised (listed by pack-compare as differences of `rules.level`).
+const declaredW4 = { headlessLevel: 0 };
+function evaluateDeclared(o, facts, patch = null) {
+  const r = evaluate(o, facts, patch);
+  const d = r.knobs['prefix.toolDiet'];
+  const std = d[0] === 'defer' && d[1] === 'standard:base';
+  const safe = d[0] === 'off' && d[1] === 'constraint:safe';
+  if (facts.kind !== 'main-headless') return r;
+  const lv = r.knobs['rules.level'];
+  const was = lv[1] === 'standard:headless-lite' ? (r.cell.class === 'r025' ? ['full', 'standard:r025-rules'] : ['lite', 'standard:base']) : lv[1] === 'strong:headless-full-r025' ? ['full', 'standard:r025-rules'] : null;
+  if (!was && !(std || safe)) return r;
+  const more = { ...(patch || {}) };
+  if (std || safe) {
+    declared.headless += 1;
+    more['prefix.toolDiet'] = ['off', 'standard:headless-main'];
+  }
+  if (was && !(patch && patch['rules.level'])) {
+    declaredW4.headlessLevel += 1;
+    more['rules.level'] = was;
+  }
+  return evaluate(o, facts, more);
 }
 
 function golden(profile) {
@@ -64,7 +103,7 @@ test('REG T9 the exclusion set kept here names knobs of the policy table (or a p
 // three WP3 thresholds (their exact transitions are checked by `pack-compare --compare`), plus the rules text hash.
 const THRESHOLDS = new Set(ALLOWED_TRANSITIONS.flatMap((t) => t.knobs));
 const digest = (knobs, text) =>
-  sha256(JSON.stringify([Object.keys(knobs).filter((p) => !excluded(p) && !THRESHOLDS.has(p)).sort().map((p) => [p, knobs[p][0], knobs[p][1]]), text]));
+  sha256(JSON.stringify([Object.keys(knobs).filter((p) => !excluded(p) && !THRESHOLDS.has(p) && p !== 'rules.code').sort().map((p) => [p, knobs[p][0], knobs[p][1]]), text]));
 
 for (const profile of PROFILES) {
   test(`FF T9/T10 ${profile}: with the pack on, every 0.4.6 cell has the same activity, knob values, sources and rules text hash (outside the exclusion set)`, () => {
@@ -81,8 +120,10 @@ for (const profile of PROFILES) {
     let unknownClass = 0;
     let pingsNormalised = 0;
     let levelNormalised = 0;
+    declared.headless = 0;
+    declaredW4.headlessLevel = 0;
     for (const c of g.cells) {
-      const r = evaluate(o, c.facts);
+      const r = evaluateDeclared(o, c.facts);
       if (r.active !== c.active) {
         bad.push(`${c.key}: active ${c.active} -> ${r.active}`);
       } else if (r.cell.class !== 'unknown') {
@@ -97,7 +138,7 @@ for (const profile of PROFILES) {
             tries.push({ fixPings, fixLevel, patch: { ...(fixPings ? { 'keepalive.maxPings': [2, 'standard:keepalive-r10'] } : {}), ...(fixLevel ? { 'rules.level': ['full', 'strong:others-full'] } : {}) } });
           }
         }
-        const hit = tries.find((t) => { const x = Object.keys(t.patch).length ? evaluate(o, c.facts, t.patch) : r; return digest(x.knobs, x.text) === c.sha256; });
+        const hit = tries.find((t) => { const x = Object.keys(t.patch).length ? evaluateDeclared(o, c.facts, t.patch) : r; return digest(x.knobs, x.text) === c.sha256; });
         if (!hit) bad.push(`${c.key}: differs from 0.4.6 beyond the declared maxPings source and rules.level changes`);
         else {
           if (hit.fixPings) pingsNormalised += 1;
@@ -108,6 +149,8 @@ for (const profile of PROFILES) {
     }
     assert.ok(unknownClass > 0 && unknownClass < g.cells.length / 2, `cells of class unknown: ${unknownClass}`);
     assert.ok(pingsNormalised > 0, 'the declared maxPings source change exists in this grid');
+    assert.ok(declared.headless > 0, 'the declared headless-main diet change (WP7 A3) exists in this grid');
+    assert.ok(declaredW4.headlessLevel > 0, 'the declared headless-main rules.level change (WP7 W4) exists in this grid');
     if (profile === 'strong') assert.ok(levelNormalised > 0, 'the declared STRONG rules.level change exists in this grid');
     else assert.equal(levelNormalised, 0, 'STANDARD has no rules.level change');
     assert.deepEqual(bad, [], 'a cell differs from 0.4.6: run `node plugin-v5/tools/pack-compare.mjs --compare` (the 0.4.6 tree as --old, this one as --new) for the knob, the values and the sources');

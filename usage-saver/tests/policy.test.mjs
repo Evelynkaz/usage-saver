@@ -39,8 +39,8 @@ test('the shipped tables: STANDARD rules 1-9 (14 ids, the skill-listing rule of 
   // 0.4.0: v040-levers (items 1-4, 6, 8, 10a) after base; role-lines-teammate (item 9; 0.4.1 item 8: role-lines-lead gone).
   // 0.4.1: rotate-long-agents* (item 2), refuse-with-handoff (item 3), agents-tight-small
   // (item 5), hunter-team-* / hunter-workflow-markers (item 4); STRONG handoff-note-r05 (item 2).
-  assert.deepEqual(SHIPPED.standard.rules.map((r) => r.id), ['base', 'v040-levers', 'skill-listing-agents', 'r025-rules', 'headless-main', 'teams-ttl', 'hunter-pack', 'long-agent-lines', 'rotate-long-agents', 'rotate-long-agents-r025', 'rotate-long-agents-r05', 'rotate-off-r025-teammates', 'refuse-with-handoff', 'agents-tight-small', 'hunter-team-members', 'hunter-team-challengers', 'hunter-workflow-markers', 'role-lines-teammate', 'keepalive', 'keepalive-subagents', 'keepalive-resumed', 'keepalive-main-r05', 'keepalive-not-teammates', 'keepalive-r10', 'per-agent-ttl']); // B9b: keepalive-resumed after the Fable measurement
-  assert.deepEqual(SHIPPED.strong.rules.map((r) => r.id), ['strong-window', 'strong-r10-window', 'r025-strong', 'r025-strong-pack','r025-strong-review', 'r025-high', 'others-full', 'agents-tight', 'cold-compact', 'cold-compact-resumed', 'long-agent-strong', 'strong-diet', 'rotate-advice', 'refuse-once', 'handoff-note', 'handoff-note-r05', 'rotate-off-r025-teammates-strong', 'spawn-size-note', 'refuse-once-r025-teammates']); // 0.4.6 fix 1 FF3
+  assert.deepEqual(SHIPPED.standard.rules.map((r) => r.id), ['base', 'v040-levers', 'skill-listing-agents', 'r025-rules', 'headless-lite', 'code-lines-readers', 'teams-ttl', 'hunter-pack', 'long-agent-lines', 'rotate-long-agents', 'rotate-long-agents-r025', 'rotate-long-agents-r05', 'rotate-off-r025-teammates', 'refuse-with-handoff', 'agents-tight-small', 'hunter-team-members', 'hunter-team-challengers', 'hunter-workflow-markers', 'role-lines-teammate', 'keepalive', 'keepalive-subagents', 'keepalive-resumed', 'keepalive-main-r05', 'keepalive-not-teammates', 'keepalive-r10', 'per-agent-ttl']); // B9b: keepalive-resumed after the Fable measurement
+  assert.deepEqual(SHIPPED.strong.rules.map((r) => r.id), ['strong-window', 'strong-r10-window', 'headless-full-r025', 'r025-strong', 'r025-strong-pack','r025-strong-review', 'r025-high', 'others-full', 'agents-tight', 'cold-compact', 'cold-compact-resumed', 'long-agent-strong', 'strong-diet', 'rotate-advice', 'refuse-once', 'handoff-note', 'handoff-note-r05', 'rotate-off-r025-teammates-strong', 'spawn-size-note', 'refuse-once-r025-teammates']); // 0.4.6 fix 1 FF3
   for (const p of Object.values(SHIPPED)) assert.deepEqual([p.rejected, p.errors], [false, []]);
   // Every knob has its built-in constant in config/defaults.json, and that constant is a valid value.
   for (const k of policy.KNOB_PATHS) {
@@ -50,7 +50,7 @@ test('the shipped tables: STANDARD rules 1-9 (14 ids, the skill-listing rule of 
   }
   // STANDARD's base rule names every knob of PLAN §4 rule 1 (and G3's note knob, off).
   // (prefix.skillListing moved to its own rule for agent kinds: F10.)
-  assert.deepEqual(Object.keys(SHIPPED.standard.rules[0].set).sort(), ['background.awayRecap', 'background.countdown', 'background.suggestions', 'compaction.instructions', 'compaction.onAuto', 'prefix.toolDiet', 'resume.adviceMinContext', 'rotate.adviceAtContext', 'rotate.adviceAtRequests', 'rotate.noteAtContext', 'rules.level', 'shape.bash.minChars', 'shape.bash.tight', 'shape.noise', 'shape.read.code', 'shape.read.minChars', 'ttl.session']); // 0.5.0 WP3: window.tokens left the base rule
+  assert.deepEqual(Object.keys(SHIPPED.standard.rules[0].set).sort(), ['background.awayRecap', 'background.countdown', 'background.suggestions', 'compaction.instructions', 'compaction.onAuto', 'prefix.toolDiet', 'resume.adviceMinContext', 'rotate.adviceAtContext', 'rotate.adviceAtRequests', 'rotate.noteAtContext', 'rules.code', 'rules.level', 'shape.bash.minChars', 'shape.bash.tight', 'shape.noise', 'shape.read.code', 'shape.read.minChars', 'ttl.session']); // 0.5.0 WP3: window.tokens left the base rule
 });
 
 test('§4 STANDARD rule 1 (base) on every cell: the values the PLAN lists, user decisions included (suggestions and away recap off)', () => {
@@ -88,17 +88,19 @@ test('§4 STANDARD rule 1 (base) on every cell: the values the PLAN lists, user 
   }
 });
 
-test('§4 STANDARD rules 2-4: rules level by price class, the window by class, no diet for headless main', () => {
+test('§4 STANDARD rules 2-4: rules level by price class, the window by class, the diet defers for every main (0.5.0 WP7 A3: headless too)', () => {
   for (const [model, cls] of Object.entries(CLASS_OF)) {
     for (const kind of policy.KINDS) {
       const r = resolve({ model, kind, effort: 'max' });
       assert.equal(r.cell.class, cls, model);
-      assert.equal(v(r, 'rules.level'), cls === 'r025' ? 'full' : 'lite', `${model} ${kind}: rules level`);
-      assert.equal(src(r, 'rules.level'), cls === 'r025' ? 'standard:r025-rules' : 'standard:base');
+      // 0.5.0 WP7 W4: a headless main session gets the lite block for every class (rule headless-lite).
+      const headless = kind === 'main-headless';
+      assert.equal(v(r, 'rules.level'), cls === 'r025' && !headless ? 'full' : 'lite', `${model} ${kind}: rules level`);
+      assert.equal(src(r, 'rules.level'), headless ? 'standard:headless-lite' : cls === 'r025' ? 'standard:r025-rules' : 'standard:base');
       assert.equal(v(r, 'window.tokens'), null, `${model} ${kind}: no window in STANDARD (0.5.0 WP3; was 433000, 333000 for r10)`);
       const st = resolve({ model, kind, effort: 'max' }, { profile: 'strong' });
       assert.equal(v(st, 'window.tokens'), cls === 'r10' ? 333000 : 433000, `${model} ${kind}: STRONG sets the window by class`);
-      assert.equal(v(r, 'prefix.toolDiet'), kind === 'main-headless' ? 'off' : 'defer', `${model} ${kind}: diet`);
+      assert.equal(v(r, 'prefix.toolDiet'), 'defer', `${model} ${kind}: diet (0.5.0 WP7 A3: a headless main defers too; was off)`);
       assert.deepEqual(v(r, 'rules.strongLines'), []);
     }
   }
@@ -184,7 +186,7 @@ test('§4 STRONG S4, S5, S5-r, S5b, S5d, S6, D8: tight caps for agents, cold cut
     const r = resolve({ model: 'claude-mythos-5-2', kind, effort: 'max', ctxTokens: 250000 }, { profile: 'strong' });
     const agent = AGENT_KINDS.includes(kind);
     assert.equal(v(r, 'shape.bash.tight'), agent, `${kind} tight`);
-    assert.equal(v(r, 'prefix.toolDiet'), agent ? 'keep-list' : kind === 'main-headless' ? 'off' : 'defer', `${kind} diet`);
+    assert.equal(v(r, 'prefix.toolDiet'), agent ? 'keep-list' : 'defer', `${kind} diet (0.5.0 WP7 A3: main-headless defers; was off)`);
     assert.deepEqual(v(r, 'rules.longAgentLines'), ['teammate', 'subagent-resumed'].includes(kind) ? LONG6 : [], `${kind} lines`);
     assert.equal(v(r, 'compaction.onCold'), kind === 'main-interactive' ? 'results' : 'off', `${kind} cold cut`);
     const r025long = ['teammate', 'subagent-resumed'].includes(kind);

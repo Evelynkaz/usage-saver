@@ -20,10 +20,15 @@ import { ROOT, DEFAULTS, tmpDir, rm, write, readEvents, withHunter } from './hel
 
 const sha = (t) => crypto.createHash('sha256').update(t, 'utf8').digest('hex');
 const { pieces } = rules.parsePieces(io.loadRuleTexts({ root: ROOT }).texts);
-const LITE = [...pieces.lite, pieces.savedOutput[0]].join('\n');
+// 0.5.0 WP7 W4: STANDARD and STRONG send the three code lines (rules.code min) after the level lines to every cell without a
+// pack, except agents that only read (rule code-lines-readers: the Explore type here), which get LITE0 / FULL0.
+const CODE = pieces.codeMin;
+const LITE0 = [...pieces.lite, pieces.savedOutput[0]].join('\n');
+const LITE = [LITE0, ...CODE].join('\n');
 // B2 review F1: the outline line goes only where Read shaping acts. B3: Read shaping acts for every kind (the
 // mod's head + outline), so every full cell gets full.txt whole, the outline line included.
-const FULL = pieces.full.join('\n');
+const FULL0 = pieces.full.join('\n');
+const FULL = [FULL0, ...CODE].join('\n');
 const HEADER = pieces.addOnHeader[0];
 const L3 = pieces.longAgent.slice(0, 3);
 const PACK = c.buildRuleBlock(DEFAULTS);
@@ -73,9 +78,10 @@ test('main, headless: SessionStart sends the cell text by the model it carries (
   assert.deepEqual([e.channel, e.part, e.level, e.pack, e.source, e.textSha256, e.chars, e.cell.kind, e.cell.class, e.model, e.modelSource], ['SessionStart', 'text', 'lite', 'none', 'builtin-lite', sha(LITE_M), LITE_M.length, 'main-headless', 'r10', 'claude-haiku-5-5', 'hook-input']);
   assert.equal(e.pinned, true);
   assert.equal(e.lines.savedOutput, true, 'G1: the saved-output line at level lite');
-  assert.deepEqual(e.sources, { 'rules.level': 'standard:base', 'rules.strongLines': 'default', 'rules.longAgentLines': 'default', 'rules.pack': 'default', 'rules.roleLines': 'default' });
-  assert.equal(textOf(sessionStart({ session_id: 'sess-2', model: 'claude-fable-5-2' }, HEADLESS)), FULL_M);
-  assert.deepEqual([last().level, last().cell.class, last().cell.family], ['full', 'r025', 'fable']);
+  assert.deepEqual(e.sources, { 'rules.level': 'standard:headless-lite', 'rules.strongLines': 'default', 'rules.longAgentLines': 'default', 'rules.pack': 'default', 'rules.roleLines': 'default', 'rules.code': 'standard:base' });
+  // 0.5.0 WP7 W4: a headless main session gets the lite block for every class (Fable too; it was the full block).
+  assert.equal(textOf(sessionStart({ session_id: 'sess-2', model: 'claude-fable-5-2' }, HEADLESS)), LITE_M);
+  assert.deepEqual([last().level, last().cell.class, last().cell.family], ['lite', 'r025', 'fable']);
 });
 
 test('main, interactive: the entry point names the kind; a model SessionStart does not carry is unknown (the conservative lite); a [1m] spelling is the same model', () => {
@@ -131,12 +137,12 @@ test('main: a resume that already has the text gets nothing; a compaction re-sen
 test('main: the effort the hook input names reaches the cell (STRONG at max: the strong level); CLAUDE_EFFORT (inherited, not set for SessionStart) is not read; unknown effort keeps full', () => {
   const strongCfg = { version: 2, profile: 'strong' };
   const t = textOf(sessionStart({ model: 'claude-fable-5-2', effort: { level: 'max' } }, INTERACTIVE, strongCfg));
-  assert.equal(t, [FULL, ...pieces.strong].join('\n'));
-  assert.deepEqual([last().level, last().lines.strong, last().effortSource], ['strong', ['tools', 'scope'], 'hook-input']);
+  assert.equal(t, [FULL0, pieces.strong[0], ...CODE].join('\n'), '0.5.0 WP7 W4: with the code lines on, level strong drops its scope line');
+  assert.deepEqual([last().level, last().lines.strong, last().lines.code, last().effortSource], ['strong', ['tools'], 'min', 'hook-input']);
   assert.equal(textOf(sessionStart({ session_id: 's2', model: 'claude-fable-5-2' }, { ...INTERACTIVE, CLAUDE_EFFORT: 'xhigh' }, strongCfg)), FULL_M, 'CLAUDE_EFFORT is ignored');
   assert.deepEqual([last().cell.effort, last().effortSource], [null, null]);
   assert.equal(textOf(sessionStart({ session_id: 's3', model: 'claude-fable-5-2', effort: { level: 'bogus' } }, INTERACTIVE, strongCfg)), FULL_M, 'not an effort level: unknown');
-  assert.equal(textOf(sessionStart({ session_id: 's4', model: 'claude-mythos-5-2', effort: { level: 'max' } }, HEADLESS, strongCfg)), [FULL, ...pieces.strong].join('\n'), 'a Mythos main session never gets the pack, so not the pack lines either');
+  assert.equal(textOf(sessionStart({ session_id: 's4', model: 'claude-mythos-5-2', effort: { level: 'max' } }, HEADLESS, strongCfg)), [FULL0, pieces.strong[0], ...CODE].join('\n'), 'a Mythos main session never gets the pack, so not the pack lines either');
 });
 
 test('main: kinds.main off, exclude.modelRegex, rules.enabled false, profile off: nothing; rules.byModel sets the level per family or model', () => {
@@ -157,7 +163,7 @@ test('subagent one-shot and background: the level of their cell (model from the 
   assert.equal(textOf(subagentStart({ agent_id: 'a1' })), FULL);
   assert.deepEqual([last().cell.kind, last().cell.effort, last().effortSource, last().record, last().lines.longAgent], ['subagent-oneshot', 'high', 'parent-at-spawn', 'spawn', []]);
   own('b1', { subagentType: 'Explore', model: 'claude-opus-5-5', background: true, kind: 'subagent-background' });
-  assert.equal(textOf(subagentStart({ agent_id: 'b1', agent_type: 'Explore' })), LITE);
+  assert.equal(textOf(subagentStart({ agent_id: 'b1', agent_type: 'Explore' })), LITE0, 'a reader: no code lines');
   assert.equal(last().cell.kind, 'subagent-background');
   // A record from before B2 (no kind field) still tells the kind.
   own('b2', { subagentType: 'Explore', model: 'claude-opus-5-5', background: true });
@@ -246,9 +252,9 @@ test('STRONG: Fable teammate at max gets strong (tools, scope) + six lines; a re
   packOn = true;
   const strong = { version: 2, profile: 'strong' };
   own('s1', { subagentType: 'teammate', name: 'fable-A', isTeammate: true, model: 'claude-fable-5-2', kind: 'teammate', effort: 'max' });
-  assert.equal(textOf(subagentStart({ agent_id: 's1', agent_type: 'fable-A' }, {}, strong)), [FULL, ...pieces.strong, ...pieces.longAgent, MATE].join('\n'));
+  assert.equal(textOf(subagentStart({ agent_id: 's1', agent_type: 'fable-A' }, {}, strong)), [FULL0, pieces.strong[0], ...CODE, ...pieces.longAgent, MATE].join('\n'));
   own('s2', { subagentType: 'opus-reviewer', model: 'claude-fable-5-2', kind: 'subagent-oneshot', effort: 'xhigh' });
-  assert.equal(textOf(subagentStart({ agent_id: 's2', agent_type: 'opus-reviewer' }, {}, strong)), [FULL, pieces.toolsMiddle[0]].join('\n'));
+  assert.equal(textOf(subagentStart({ agent_id: 's2', agent_type: 'opus-reviewer' }, {}, strong)), [FULL0, pieces.toolsMiddle[0]].join('\n'), 'a review role: no code lines');
   own('s3', { subagentType: 'teammate', name: 'mythos-A', isTeammate: true, model: 'claude-mythos-5-2', kind: 'teammate', effort: 'xhigh' });
   assert.equal(textOf(subagentStart({ agent_id: 's3', agent_type: 'mythos-A' }, {}, strong)), [PACK, HEADER, pieces.toolsMiddle[0], ...pieces.longAgent, MATE].join('\n'), 'B2 review F6: the header between the pack and its lines');
   assert.deepEqual([last().pack, last().level, last().by, last().lines.strong], ['hunter-v2', 'strong', 'model', ['tools-middle']]);
@@ -295,9 +301,9 @@ test('exclude lists and kinds: an excluded agent, a teammate with kinds.teammate
 test('shaping switches: no saved-output line with Bash shaping off, no outline line with Read shaping off', () => {
   own('f1', { subagentType: 'general-purpose', model: 'claude-fable-5-2', kind: 'subagent-oneshot' });
   const t = textOf(subagentStart({ agent_id: 'f1' }, {}, { version: 2, shape: { bash: { enabled: false }, read: { enabled: false } } }));
-  assert.equal(t, pieces.full.filter((l) => l !== pieces.savedOutput[0] && l !== pieces.outline[0]).join('\n'));
+  assert.equal(t, [...pieces.full.filter((l) => l !== pieces.savedOutput[0] && l !== pieces.outline[0]), ...CODE].join('\n'));
   own('f2', { subagentType: 'general-purpose', model: 'claude-opus-5-5', kind: 'subagent-oneshot' });
-  assert.equal(textOf(subagentStart({ agent_id: 'f2' }, {}, { version: 2, shape: { bash: { enabled: false } } })), pieces.lite.join('\n'));
+  assert.equal(textOf(subagentStart({ agent_id: 'f2' }, {}, { version: 2, shape: { bash: { enabled: false } } })), [...pieces.lite, ...CODE].join('\n'));
 });
 
 test('a broken user config or policy.json, or a missing rule text: nothing is sent and an error says why; other channels keep working', () => {
@@ -344,7 +350,7 @@ test('byte stability: the same cell in two sessions and two agents gives the sam
   const t2 = textOf(subagentStart({ agent_id: 'a2', agent_type: 'Explore' }));
   const t3 = textOf(sessionStart({ session_id: 'other', model: 'claude-haiku-5-5' }));
   assert.equal(t1, LITE);
-  assert.equal(t2, LITE);
+  assert.equal(t2, LITE0, 'a reader (Explore): no code lines');
   assert.equal(t3, LITE);
 });
 
@@ -402,7 +408,7 @@ test('mod: the pre-spawn and spawn records carry the kind and the effort of the 
   // And the hook reads them: a record written by the mod gives the cell its kind and effort.
   write(c.agentRecordPath(data, 'sess-1', 'tm1'), written['/data/state/sess-1/agents/tm1.json']);
   const out = subagentStart({ agent_id: 'tm1', agent_type: 'fable-A' }, {}, { version: 2, profile: 'strong' });
-  assert.equal(textOf(out), [FULL, ...pieces.strong, ...pieces.longAgent, MATE].join('\n'));
+  assert.equal(textOf(out), [FULL0, pieces.strong[0], ...CODE, ...pieces.longAgent, MATE].join('\n'));
   assert.deepEqual([last().cell.kind, last().cell.effort, last().effortSource], ['teammate', 'max', 'parent-at-spawn']);
 });
 

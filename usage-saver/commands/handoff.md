@@ -1,5 +1,5 @@
 ---
-description: Print the spawn prompt for a successor of an agent of this session, in the seven-part handoff schema, quoting the handoff file the agent declared ("Handoff file: <path>"); the plugin starts no agent
+description: Successor spawn prompt for an agent of this session
 argument-hint: "<agent name or id> - typed as is (no shell)"
 allowed-tools: Bash(node:*)
 ---

@@ -186,14 +186,14 @@ test('item 8: with compaction.cutAfterReply off the cut comes at the check; the 
   assert.equal((await compactWith(m, em)).sent[0], em);
 });
 
-test('vp-b40 §1c (review O-F1): the measured overflow: a 105k-token batch after a 922k request at a 1M window is never put off', () => {
-  // 10 results of ~20k chars (code at ~1.9 chars per token: ~105k tokens) after the request of 922,137.
+test('an overflow: a large batch after a nearly full request at a 1M window is never put off', () => {
+  // 10 results of ~20k chars (code at ~1.9 chars per token: ~105k tokens) after a request near the window.
   const msgs = Object.freeze([...roundEnd(5, 100), Object.freeze({ role: 'user', text: '', toolUses: [], toolResults: Array.from({ length: 10 }, (_, i) => ({ tool_use_id: `toolu_b${i}`, isError: false, text: 'x'.repeat(20000) })), handle: 'ub' })]);
-  const d = compact.afterRoundSkip({ trigger: 'auto', on: true, kind: 'main-headless', messages: msgs, size: 922270, lastCtx: 922137, modelWindow: 1000000, skipped: false });
+  const d = compact.afterRoundSkip({ trigger: 'auto', on: true, kind: 'main-headless', messages: msgs, size: 922000, lastCtx: 921900, modelWindow: 1000000, skipped: false });
   assert.deepEqual(d, { skip: false, reason: 'no-headroom' });
 });
 
-test('vp-b40 §2: with onAuto stub, a stub the plugin does not make at a check right after a batch is the engine\'s summary, which waits one round too (skipAfterToolRound); then it goes', async () => {
+test('with onAuto stub, a stub the plugin does not make at a check right after a batch is the engine\'s summary, which waits one round too (skipAfterToolRound); then it goes', async () => {
   const s = await setup();
   // Results too small to stub: nothing-to-stub.
   const r1 = await compactWith(s, Object.freeze({ trigger: 'auto', messages: roundEnd(30, 100) }));

@@ -218,7 +218,7 @@ test('max-measured overlay over the whole policy grid: only its knobs change; ru
   assert.ok(n > 700, `${n} cells`);
 });
 
-test('max-measured overlay: the sample cells (Fable main interactive, Mythos teammate, Opus one-shot subagent) resolve to the effective knobs in the build notes', () => {
+test('max-measured overlay: the sample cells (Fable main interactive, Mythos teammate, Opus one-shot subagent) resolve to the effective knobs', () => {
   packOn = true;
   const [fable, mythos, opus] = SAMPLE_CELLS.map(([, f]) => resolve(f));
   assert.deepEqual(['compaction.onAuto', 'compaction.onCold', 'prefix.toolDiet', 'rules.level', 'resume.refuseOnce', 'resume.refuseMinContext', 'keepalive.enabled', 'window.tokens'].map((k) => val(fable, k)), ['stub', 'results', 'defer', 'full', true, 200000, true, null]); // 0.5.0 WP3: STANDARD sets no window (was 433000)

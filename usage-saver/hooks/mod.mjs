@@ -21,8 +21,8 @@
 //   same whole-file Read again (once per agent and file) run exactly as asked. Every other tool call passes
 //   by identity.
 // - Tool-pool diet (B6, PLAN K5): `tool.describe` moves a few large engine tools behind ToolSearch for the
-//   whole session when the main session's cell says `defer` (an interactive main in STANDARD and STRONG; a
-//   headless main keeps its tools, rule 4); they stay reachable. `tool.offer` removes optional engine tools
+//   whole session when the main session's cell says `defer` (a main in STANDARD and STRONG, interactive or
+//   headless (0.5.0 WP7 A3); `safe` keeps its tools); they stay reachable. `tool.offer` removes optional engine tools
 //   from an agent only where STRONG's `keep-list` applies (agents with the full default pool; never what the
 //   spawn text mentions or the session already used; never the main session). `prompt.attachment` gives an
 //   agent the skill listing by names only (STANDARD, agent kinds). Each decision is made once per agent
@@ -121,7 +121,6 @@ import {
   pathHash,
   usageOf,
   ctxOf,
-  priceFor,
 } from '../lib/telemetry.mjs';
 import * as compat from '../lib/compat.mjs';
 import * as mc from '../lib/modelcard.mjs';
@@ -174,6 +173,7 @@ export function createState() {
     agents: new Map(),
     agentMissAt: new Map(),
     otherSaver: null, // 0.5.0 R1.5: { id, via } of the other saver found (data only, never `$`)
+    ic: null, // 0.5.0 WP7 W2: { known, minTokens } of Claude Code's idle compaction (data only, never `$`; see readIdleCompaction)
     otherSaverChecks: 0,
     seen: new Map(),
     cfg: null,
@@ -714,7 +714,10 @@ function ccPositive(st, card) {
     if (!k || typeof k !== 'object') return false;
     if (k.price === false || k.window === false || k.label === false) return false;
     if (k.window === true || k.label === true) return true;
-    return k.price === true && typeof card.key === 'string' && !!st.cfgBase && !!st.cfgBase.stats && priceFor(card.key, st.cfgBase.stats.pricesPerMTok) !== null;
+    // An exact own key of the SHIPPED defaults table (st.defaults is the parsed config/defaults.json, no user value in it): a
+    // containment match (`corp-claude-sonnet-5-5`) or a price the user added does not make a model known.
+    const t = st.defaults && st.defaults.stats ? st.defaults.stats.pricesPerMTok : null;
+    return k.price === true && typeof card.key === 'string' && !!t && Object.prototype.hasOwnProperty.call(t, card.key);
   } catch (err) {
     return false;
   }
@@ -1820,6 +1823,22 @@ async function engineVersionOf($) {
 
 // After the session started: read the window back, write the heartbeat (session file and process file),
 // log what was done. `failed` is the error that stopped applySession, if any.
+// 0.5.0 WP7 W2: what the keep-alive needs to know of Claude Code's idle compaction (plain data, no `$`): `known` 'off' (not an
+// interactive session, the setting `idleCompaction` false, auto-compaction off), 'unknown' (the setting could not be read),
+// else 'on' ("not switched off": its rollout flag cannot be read); `minTokens` the context it acts from (the variable
+// CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS, 200k when unset or unreadable, never below 100k). Every read bounded; fails to 'unknown'.
+async function readIdleCompaction($, plan) {
+  // Both reads in ONE bounded call (W2 fix round F6); each settles on plain data, so a failed one is only itself unknown.
+  const setting = plan.isInteractive ? Promise.resolve().then(() => $.settings.read({ key: 'idleCompaction' })).then((v) => (v === false ? 'off' : 'on'), () => 'unknown') : Promise.resolve('off');
+  const threshold = Promise.resolve().then(() => $.env.get('CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS')).then((v) => (typeof v === 'string' ? v.trim() : undefined), () => undefined);
+  const got = await bounded($, Promise.all([setting, threshold]), LOG_MS);
+  let known = got === TIMED_OUT ? (plan.isInteractive ? 'unknown' : 'off') : got[0];
+  if (plan.isInteractive && plan.observed && plan.observed.autoOn === false) known = 'off';
+  const raw = got === TIMED_OUT ? undefined : got[1];
+  const n = raw !== undefined && /^\d{1,12}$/.test(raw) ? Number(raw) : null;
+  return { known, minTokens: Math.max(ka.IC_MIN_TOKENS_FLOOR, n !== null ? n : ka.IC_MIN_TOKENS_DEFAULT) };
+}
+
 export async function afterSession($, st, plan, failed) {
   if (!plan) return null;
   const inForce = switchesInForce(plan.decisions);
@@ -1872,7 +1891,7 @@ export async function afterSession($, st, plan, failed) {
     }
     if (m) cardObserveStart($, st, plan, seen, engine, m);
   }
-  const hb = makeHeartbeat({ plan, pluginVersion: await pluginVersionOf($), modVersion: MOD_VERSION, engine, nowMs: clock(), window, windowSeen, card: plan.card || null });
+  const hb =makeHeartbeat({ plan, pluginVersion: await pluginVersionOf($), modVersion: MOD_VERSION, engine, nowMs: clock(), window, windowSeen, card: plan.card || null });
   const sid = plan.sessionId || (await sessionId($));
   const files = [];
   if (st.dataDir) {
@@ -1933,6 +1952,9 @@ export async function afterSession($, st, plan, failed) {
       stillInForce: Object.keys(inForce).length ? inForce : undefined,
     });
   }
+  // The idle-compaction facts for the keep-alive (W2 fix round F6): after the heartbeat and the start log, so a hung read cannot
+  // cost them; a skipped load keeps no keep-alive (nothing is read for it); a reload keeps what the start read.
+  if (!plan.skipReason && !(plan.reload && st.ic)) st.ic = await readIdleCompaction($, plan);
   return hb;
 }
 
@@ -2398,7 +2420,7 @@ async function onSpawn($, e, next) {
     if (target && st.cold && !st.cold.pending) {
       const cg = { expired: false };
       // 0.4.0 item 5 (verify P14 s1): a subagent the plugin stubbed gets its originals back at a resume by
-      // SendMessage (68.8k -> 121.1k): its recorded results are stubbed again before its first request.
+      // SendMessage: its recorded results are stubbed again before its first request.
       const rs = await bounded($, restubArmAgent($, target, cg), COLD_ARM_MS);
       if (rs === TIMED_OUT) cg.expired = true;
       if (rs && rs !== TIMED_OUT && rs.arm) {
@@ -3666,8 +3688,42 @@ export function readCheck(r, act, acted) {
 // cache, never to act: every tool call it makes is refused here, before anything runs (its prompt alone is no guard).
 export const KA_FORK_DENY = 'usage-saver keep-alive ping: no tools here; reply OK';
 
+// 0.5.0 WP7 W2, rule P: whether a call comes from the plugin's own main-loop ping fork. Measured on Claude Code 2.1.332
+// (R7-PING): a `$.model.fork`'s tool call carries a fresh agent id that is in no agent list, no ledger and no spawn
+// answer (every fork call; none of the others). A call is a fork's when an agent id is present, a ping fork is in flight
+// inside its time window, and the id is none of the plugin's own spawn forks, the ledger's agents or the engine's list.
+async function kaKnownLoop($, id) {
+  if (st.life.ledger.agents.has(id) || st.ka.forks.has(id)) return true;
+  // Fails OPEN (W2 fix round F2, project decision): a list that cannot be read (throws, times out, not an array) says "known": a real
+  // agent's call is never refused for a failed read, and a fork's call let through costs nothing (Claude Code refuses it itself).
+  try {
+    const l = await bounded($, $.agent.list(), LOG_MS);
+    if (!Array.isArray(l)) return true;
+    return l.some((a) => a && typeof a === 'object' && a.id === id);
+  } catch (err) {
+    return true;
+  }
+}
+async function kaForkCall($, e) {
+  try {
+    if (!(e && typeof e.agentId === 'string' && e.agentId !== '' && st.ka.modelForks > 0 && clock() <= st.ka.modelForkUntil)) return false;
+    if (await kaKnownLoop($, e.agentId)) return false;
+    // the fork may have ended while the list was read: a call after its end is nobody's fork
+    if (!(st.ka.modelForks > 0 && clock() <= st.ka.modelForkUntil)) return false;
+    st.ka.forkDenied += 1;
+    if (!st.ka.forkLogged) {
+      st.ka.forkLogged = true;
+      st.life.events.push(kaLog('main', 'fork-call-denied', { tool: clip(e.tool, 40), n: st.ka.forkDenied }));
+    }
+    return true;
+  } catch (err) {
+    return false; // fails open: Claude Code refuses a fork's tool call itself
+  }
+}
+
 async function onToolCall($, e, next) {
   if (isKaFork(e)) return { deny: KA_FORK_DENY };
+  if (await kaForkCall($, e)) return { deny: KA_FORK_DENY };
   if (!fromModel(next)) return next(e);
   try {
     noteToolUse(st, e);
@@ -3936,7 +3992,7 @@ async function decidePlacement($, st, now) {
   const ds = compState(st, 'tool-defer', cfg);
   if (!ds.on) return { defer: false, reason: `tool-defer ${ds.status}: ${ds.reason}` };
   // B6 review F7: no tool search in this session: nothing is deferred. (A loop without ToolSearch in its pool
-  // gets the deferred tools declared in full by the engine itself: measured live, the build notes review fixes.)
+  // gets the deferred tools declared in full by the engine itself: measured live.)
   // B8 review F10: every way the engine reads as "off" (toolSearchOff).
   const off = toolSearchOff(st.env);
   if (off) return { defer: false, reason: `${off}: no tool search, nothing deferred` };
@@ -4761,7 +4817,7 @@ function noteCompactStep($, st, e, result, startMs = null) {
   }
   st.compact.verify.delete(id);
   // After a re-stub at a resume the cache is cold by construction (the resumed process re-writes its prefix:
-  // measured cr 0 / 9.4k on 2.1.331 / 2.1.330): the cache test cannot tell; only an error would count.
+  // measured on 2.1.331 and 2.1.330): the cache test cannot tell; only an error would count.
   if (v.errorsOnly) return v.passOnSuccess && USAGE_STOPS.has(result.stopReason) ? { component: v.component, result: 'pass', model: v.model || null } : null;
   // A request long after the answer (a /compact, then a pause) may meet a lapsed cache: cannot tell either.
   // 0.4.5 fix round 2 (N3): the bound is the loop's cache TTL (the TTL its last request wrote under, from the ledger,
@@ -5103,7 +5159,7 @@ export async function planCompaction($, st, e, now, guard) {
   };
   // 2. stub
   const onAuto = k('compaction.onAuto');
-  // vp-b40 (the probe runs of this project): with onAuto stub, a stub the plugin does not make (refused, off, unreadable) is the
+  // with onAuto stub, a stub the plugin does not make (refused, off, unreadable) is the
   // engine's summary: it too waits one round after a batch when compaction.skipAfterToolRound is on (afterRound is
   // null for a re-stub, a cold cut, a check after the reply, a loop with no headroom).
   const refused = async (reason, extra) => {
@@ -5331,7 +5387,7 @@ async function onCompaction($, e, next) {
 }
 
 // session.start of a resume: re-stub the main loop's recorded results (R2-10). 0.4.0 item 5 (verify P14, D18): a
-// headless `-p --resume` / `--continue` too: it sent all 17 stubbed results back whole (55.7k -> 134.1k, a 119k
+// headless `-p --resume` / `--continue` too: it sent all its stubbed results back whole (a very large
 // write, then a forced native compaction); before 0.4.0 only an interactive resume re-stubbed.
 async function restubAtResume($, e) {
   if (!e || !st.dataDir) return null;
@@ -6449,6 +6505,8 @@ export function lifeStateForTest() {
 const KA_FIRE_MS = 8000;
 const KA_ARM_MS = 3000;
 const KA_PING_MS = 180000;
+// Rule P: how long after the ping's own deadline a still-counted fork may deny a call (a hung fork cannot deny for long).
+const KA_FORK_GRACE_MS = 30000;
 const KA_MIN_DELAY_MS = 1000;
 const KA_NET_TTL_MS = 3600000;
 const COLD_ARM_MS = 2500;
@@ -6457,7 +6515,9 @@ export function createKaState() {
   // `respAt`: the end of the latest API response this process saw (any loop, a ping, a session.measure): the age
   // of the rate-limit figures. `spawning`: an agent fork of this plugin being started (its
   // SubagentStart comes before its id is known: B9b review F9). `daySeq`: this load's claims of the daily cap.
-  return { idles: new Map(), timers: new Map(), turnOpen: false, personAt: -Infinity, ended: false, rate: null, respAt: -Infinity, totals: ka.emptyTotals(), restored: null, net: null, netAt: -Infinity, outs: [], outsAgent: [], forks: new Map(), spawning: null, window: null, daySeq: 0, firing: new Set(), stopped: new Set() };
+  // 0.5.0 WP7 W2 (rule P): `modelForks` the main-loop pings in flight, `modelForkUntil` the end of the window in which they may
+  // deny a call, `forkDenied` the calls denied so far, `forkLogged` whether this fork's first denial was logged.
+  return { idles: new Map(), timers: new Map(), turnOpen: false, personAt: -Infinity, ended: false, rate: null, respAt: -Infinity, totals: ka.emptyTotals(), restored: null, net: null, netAt: -Infinity, outs: [], outsAgent: [], forks: new Map(), spawning: null, window: null, daySeq: 0, firing: new Set(), stopped: new Set(), modelForks: 0, modelForkUntil: -Infinity, forkDenied: 0, forkLogged: false };
 }
 export function createColdState() {
   return { pending: null, unrestored: null };
@@ -6657,8 +6717,9 @@ async function kaGate($, loop, idle, cheap) {
       }
     } else sessionModel = rec ? rec.model : null;
   }
-  const due = ka.dueAt(idle);
+  const due = ka.dueAt(idle, st.ic);
   return ka.pingDecision({
+    ic: st.ic,
     now: cheap && due !== null ? Math.max(now, due) : now,
     on,
     ended: st.ka.ended,
@@ -6714,7 +6775,7 @@ async function kaArm($, loop, why) {
     if (!['knob-off', 'teammate', 'cell-inactive', 'plugin-off', 'not-interactive'].includes(pre.reason) || idle.pings.length) kaStop(loop, idle, pre.reason, pre.facts);
     return null;
   }
-  const due = ka.dueAt(idle);
+  const due = ka.dueAt(idle, st.ic);
   if (due === null) return null;
   const delay = Math.max(KA_MIN_DELAY_MS, due - clock());
   let t = null;
@@ -6730,7 +6791,7 @@ async function kaArm($, loop, why) {
     return null;
   }
   st.ka.timers.set(loop, t);
-  st.life.events.push(kaLog(loop, 'armed', { why, n: idle.pings.length + 1, inMs: Math.round(delay), ctx: idle.ctx, ttl: idle.ttl }));
+  st.life.events.push(kaLog(loop, 'armed', { why, n: idle.pings.length + 1, inMs: Math.round(delay), ctx: idle.ctx, ttl: idle.ttl, ic: ka.icMayAct(idle, st.ic) || undefined }));
   return t;
 }
 
@@ -6950,14 +7011,32 @@ async function kaPing($, loop, idle, facts) {
   // Written and awaited BEFORE the fork starts (its id is not known yet); it expires by itself (the SubagentStop hook
   // of a `$.model.fork` runs in the background after the fork is done, so it is not cleared at once).
   await kaForkWindow($, loop === 'main' ? 'model' : 'agent');
+  // W2 fix round F4: a compaction that landed after the gate said ok sends no ping: the slot is released (nothing was sent;
+  // the day's claim stays spent).
+  if (typeof idle.icSeenAt === 'number') {
+    const i = idle.pings.indexOf(slot);
+    if (i >= 0) idle.pings.splice(i, 1);
+    for (const t of [st.ka.totals, st.ka.totals.byClass && st.ka.totals.byClass[cls]]) if (t && t.pings > 0) t.pings -= 1;
+    kaStop(loop, idle, 'idle-compaction');
+    await kaPersist($);
+    return;
+  }
   let answer;
+  const deniedBefore = st.ka.forkDenied;
   if (loop === 'main') {
+    // 0.5.0 WP7 W2, rule P: the model fork is counted while the ping call is in flight (released on every exit of it:
+    // answer, timeout, error), and the count denies only inside its time window (a stuck count cannot deny for long).
+    st.ka.modelForks += 1;
+    st.ka.modelForkUntil = clock() + KA_PING_MS + KA_FORK_GRACE_MS;
+    st.ka.forkLogged = false;
     try {
       // The prompt alone: the fork carries the main loop's own model, effort and thinking (hard rule).
       const r = await bounded($, Promise.resolve().then(() => $.model.fork({ prompt: ka.PING_PROMPT_MAIN })), KA_PING_MS);
       answer = r === TIMED_OUT ? { outcome: 'timeout' } : r;
     } catch (err) {
       answer = { outcome: 'error' };
+    } finally {
+      st.ka.modelForks = Math.max(0, st.ka.modelForks - 1);
     }
   } else answer = await kaForkAgent($, loop);
   const p = ka.pingOutcome({ answer, ctx: idle.ctx, ttl: idle.ttl, model: idle.model, prices: kaPrices(), at, ms: clock() - at });
@@ -6977,14 +7056,15 @@ async function kaPing($, loop, idle, facts) {
   }
   const verdict = ka.pingVerdict(p);
   if (verdict === 'pass') void canary($, st, 'keepalive', 'pass', 'ping-cache-read', st.cfg);
-  else if (verdict === 'fail') void kaMiss($, loop, idle);
+  // 0.5.0 WP7 W2: a ping that read a conversation Claude Code compacted meanwhile read the new, smaller one: no miss.
+  else if (verdict === 'fail' && typeof idle.icSeenAt !== 'number') void kaMiss($, loop, idle);
   if (['api-error', 'timeout', 'error', 'deny', 'unknown', 'no-request'].includes(p.outcome)) noteFailure($, st, 'keepalive', { code: `ping-${p.outcome}` });
   try {
     if (st.cfg && telemetryWanted(st.cfg)) void telEmit($, st, ka.pingRecord({ ts: at, session: lastSessionId, load: st.loadId, loop, kind: idle.kind, idle, p, facts }));
   } catch (err) {
     // telemetry never fails anything
   }
-  st.life.events.push(kaLog(loop, 'ping', { n: idle.pings.length, outcome: p.outcome, status: p.status, ms: p.ms, ctx: idle.ctx, ttl: idle.ttl, cr: p.cr, cw: p.cw, in: p.in, out: p.out, usd: p.usd, share: p.share, renewed: p.renewed, sameEffort, estShare: facts ? facts.share : null, priceSource: facts && typeof facts.priceSource === 'string' ? facts.priceSource : null, peak: facts ? facts.peak : null, usageAgeMs: facts ? facts.usageAgeMs : null, day: day.count }));
+  st.life.events.push(kaLog(loop, 'ping', { n: idle.pings.length, outcome: p.outcome, status: p.status, ms: p.ms, ctx: idle.ctx, ttl: idle.ttl, cr: p.cr, cw: p.cw, in: p.in, out: p.out, usd: p.usd, share: p.share, renewed: p.renewed, sameEffort, estShare: facts ? facts.share : null, priceSource: facts && typeof facts.priceSource === 'string' ? facts.priceSource : null, peak: facts ? facts.peak : null, usageAgeMs: facts ? facts.usageAgeMs : null, day: day.count, deniedCalls: loop === 'main' && st.ka.forkDenied > deniedBefore ? st.ka.forkDenied - deniedBefore : undefined }));
   // B9b review F3: the summary too (this ping's cost counts for the net guard even if the session is killed).
   await kaPersist($, true);
   // Pre-release round: the ledger learns the renewal (its cache state runs from it: no stale-wake line, no refuse-once
@@ -7168,7 +7248,7 @@ function restubLowerDone(rr, lw) {
 }
 // After a response of a loop whose re-stub is still armed, that ends in a tool call: the check before the loop's next
 // request is the one to answer (the resumed loop's first request went out whole: the engine's check before it
-// counted the stubbed size the transcript recorded; build probe i5h2: 134k whole after a 55.7k stubbed record).
+// counted the stubbed size the transcript recorded; a build probe: the whole record after a stubbed one).
 // Final fix 1 (delta reviews): the window is lowered when the round's tool calls return (restubAfterToolResult), not
 // here: a round may run past the 30 s restore timer (a build, tests, a foreground fan-out).
 // 0.4.5 FR3: with streaming tool execution a call of the round may return while the response still streams, before
@@ -7478,12 +7558,52 @@ async function* kaForkStep($, e, next) {
   return result;
 }
 
+// 0.5.0 WP7 W2: a main-loop compaction by Claude Code itself (auto or precompute) while the main loop is idle is its idle
+// compaction (or an auto one): the cache the armed pings would renew is the old conversation's. The idle's pings end:
+// the timer is cancelled, the idle is stopped `idle-compaction` (a re-arm finds the gate saying so) and settles
+// `compacted`, never a cache miss. Nothing of the compaction itself is changed.
+function kaIdleCompaction(e) {
+  try {
+    if (!e || e.agentId || (e.trigger !== 'auto' && e.trigger !== 'precompute') || st.ka.turnOpen) return null;
+    // A precompute installs nothing (the conversation and its cache stay as they were): it ends the pings only where idle
+    // compaction may act (W2 fix round F1); with the setting off the pings go out as before.
+    if (e.trigger === 'precompute' && !(st.ic && st.ic.known !== 'off')) return null;
+    const idle = st.ka.idles.get('main');
+    if (!idle) return null;
+    const at = clock();
+    idle.icSeenAt = at;
+    kaCancel('main');
+    kaStop('main', idle, 'idle-compaction');
+    st.life.events.push(kaLog('main', 'ic-seen', { ctx: idle.ctx, idleMs: at - idle.endAt, trigger: e.trigger }));
+    return idle;
+  } catch (err) {
+    return null; // the compaction goes on as it was
+  }
+}
+
+// F3: the plugin's own compaction handler answered with a skip: nothing was compacted, so the idle this event marked is
+// unmarked and its pings are armed again (the gate asks again at the due time).
+async function kaIdleCompactionSkipped($, idle) {
+  try {
+    if (st.ka.idles.get('main') !== idle || st.ka.turnOpen || typeof idle.icSeenAt !== 'number') return;
+    delete idle.icSeenAt;
+    idle.stopped = null;
+    st.ka.stopped.delete(`main|${idle.key}|idle-compaction`);
+    if ((await bounded($, kaArm($, 'main', 'compaction-skipped'), KA_ARM_MS)) === TIMED_OUT) kaStop('main', idle, 'arm-timeout');
+  } catch (err) {
+    // the idle stays ended: fewer pings, never more
+  }
+}
+
 // session.compact: the summary request's cost is in the figure and in no row (any trigger), before and after `next`.
 async function onCompactionCards($, e, next) {
+  const marked = kaIdleCompaction(e);
   cardUnclean(st, 'compaction');
   const counted = cardStepStart(st); // in flight for the learner too
   try {
-    return await onCompaction($, e, next);
+    const result = await onCompaction($, e, next);
+    if (marked && result && typeof result === 'object' && typeof result.skip === 'string') await kaIdleCompactionSkipped($, marked);
+    return result;
   } finally {
     cardStepEnd(st, counted, true);
     cardUnclean(st, 'compaction');

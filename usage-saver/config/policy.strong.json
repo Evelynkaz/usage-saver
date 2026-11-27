@@ -18,6 +18,13 @@
       "basis": "on 0.1x-read models 300k beats 400k (Sonnet 5: 41.7% vs 36.2%; Opus 4.8: 11.7% vs 10.4%); break-even 21 requests (0.4.6 r10-window, moved here with STANDARD's window)"
     },
     {
+      "id": "headless-full-r025",
+      "when": { "class": ["r025"], "kind": ["main-headless"] },
+      "set": { "rules.level": "full" },
+      "grade": "B",
+      "basis": "STANDARD gives a headless main session the short block for every class; STRONG keeps the level its class had before (the long block for this class), and the rules below it still raise it to strong where they match"
+    },
+    {
       "id": "r025-strong",
       "when": { "class": ["r025"], "effort": ["xhigh", "max"] },
       "set": { "rules.level": "strong", "rules.strongLines": ["tools", "scope"] },

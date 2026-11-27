@@ -16,6 +16,7 @@ export const RULE_FILES = {
   savedOutput: 'saved-output.txt', // 1 line: every level when Bash shaping is on (G1); also a line of full.txt
   outline: 'outline.txt', // 1 line: a line of full.txt, sent only when Read shaping is on
   strong: 'strong.txt', // 2 lines: `tools`, `scope`
+  codeMin: 'code-min.txt', // 3 lines (rules.code `min`): build only what the task asks, what exists first, the floor
   toolsMiddle: 'strong-tools-middle.txt', // 1 line: the middle sentence of `tools` (pack and review roles)
   longAgent: 'long-agent.txt', // 6 lines, in LONG_AGENT_IDS order
   addOnHeader: 'add-on-header.txt', // 1 line: heads the lines a resumed agent gets on top of its first text, and the lines after a pack
@@ -25,11 +26,12 @@ export const RULE_FILES = {
 // SHA-256 of each file's bytes as shipped. A file that differs is still used (the user may edit it);
 // telemetry then says `pinned: false`. tests/rules-text.test.mjs pins the same values independently.
 export const PINNED_SHA256 = {
-  lite: 'd600432beaf5f3428ae7aa928c7f1dbd1201d6c229dfa61da367f831816ed870',
-  full: '5cd1f39cddcd4e0041d629b6c2a5658100f0836cbde7f1f8b3f0c5b0975cdfd2',
+  lite: '76fe089b1d1a850b6ffc1186a300e43317cbf955891250d81c0b253dcb82d487',
+  full: '8ed416e32c29ac2bc2dd5bbc4ddfbfb851457b85912bcc2b57ac14de0f1d43bf',
   savedOutput: '50e438bb140c69fc48f1c4b71294b50566a750fa401b171b381949f63ea6f3d7',
   outline: '515ec8899e0362affa7de0d35c2a1888c137c69f256266e9dd74525cc8bff9b1',
   strong: 'dea43829180e137c5b7bd921985193e046a0df2699dc5b61ef52de1fc4ea0a61',
+  codeMin: '8e7f0a4f8c4d039055323a8afed4f15a2e4acc8c58b8e28c400d8a744c33a67b',
   toolsMiddle: '1c744120868642af54f96166dc6e361b47a7e05a2e2bcdbcdb8deae9a2e3be70',
   longAgent: '8e2eb33af71302159703f1d1977ce5858c95e45579224bc4a38b2c5dd2dd3a71',
   addOnHeader: '2bd16fedebf8b0a6d0e796bb59b6b6bfc1e0d139cd26348f338058db3fed9894',
@@ -37,9 +39,13 @@ export const PINNED_SHA256 = {
 };
 
 // Lines each file must hold.
-const LINE_COUNTS = { lite: 3, full: 10, savedOutput: 1, outline: 1, strong: 2, toolsMiddle: 1, longAgent: 6, addOnHeader: 1, roles: 2 };
+const LINE_COUNTS = { lite: 3, full: 10, savedOutput: 1, outline: 1, strong: 2, codeMin: 3, toolsMiddle: 1, longAgent: 6, addOnHeader: 1, roles: 2 };
 
 export const LEVELS = ['lite', 'full', 'strong'];
+// policy.mjs KNOBS['rules.code'].values: `min` adds the three lines of code-min.txt after the level (and strong) lines.
+export const CODE_LEVELS = ['off', 'min'];
+// What the profile and the doctor say about the shipped file (tests/v050-wp7-rules.test.mjs checks them against it).
+export const CODE_FACTS = Object.freeze({ min: Object.freeze({ lines: 3, chars: 485, tokens: 162 }) });
 export const STRONG_IDS = ['tools', 'tools-middle', 'scope'];
 // policy.mjs KNOBS['rules.longAgentLines'].values, in the order of long-agent.txt (PLAN §5: the three
 // STANDARD lines, then the three STRONG adds).
@@ -68,6 +74,7 @@ export const BUDGETS = {
   longAgentStandard: 150, // the three STANDARD lines (PLAN: "about 90"; measured 141 at 3.0)
   longAgentAll: 275, // all six
   addOnHeader: 45,
+  codeMin: 165, // code-min.txt (485 chars, about 162 tokens at 3.0)
   // 0.4.0 item 9: one role line, on top of its block's own budget (the spec: +200 chars at most per block).
   roleLine: 66,
 };
@@ -158,11 +165,14 @@ export function composeRules({ knobs, pieces, shaping, packText }) {
   const pack = PACKS.includes(k.pack) ? k.pack : 'none';
   const bash = !!(shaping && shaping.bash);
   const read = !!(shaping && shaping.read);
-  const strong = strongLinesFor({ level, strongLines: k.strongLines, pack });
+  // The code lines go to cells without a pack. Where they are on, level `strong` drops its `scope` line: the code
+  // lines already say what the task covers and no more, so the two would state it twice.
+  const code = pack === 'none' && CODE_LEVELS.includes(k.code) && k.code !== 'off' ? k.code : 'off';
+  const strong = strongLinesFor({ level, strongLines: k.strongLines, pack }).filter((id) => code === 'off' || id !== 'scope');
   const longAgent = longAgentLinesFor(k.longAgentLines);
   const roles = roleLinesFor(k.roleLines);
   const L = [];
-  const lines = { savedOutput: false, outline: false, strong, longAgent, roles };
+  const lines = { savedOutput: false, outline: false, strong, code: code === 'off' ? null : code, longAgent, roles };
   if (pack !== 'none') {
     if (typeof packText !== 'string' || packText === '') throw new Error(`the text of pack ${pack} is not available`);
     L.push(packText);
@@ -191,6 +201,7 @@ export function composeRules({ knobs, pieces, shaping, packText }) {
     else if (id === 'tools-middle') L.push(need(pieces, 'toolsMiddle')[0]);
     else if (id === 'scope') L.push(need(pieces, 'strong')[1]);
   }
+  if (code !== 'off') L.push(...need(pieces, 'codeMin'));
   const la = longAgent.length ? need(pieces, 'longAgent') : null;
   for (const id of longAgent) L.push(la[LONG_AGENT_IDS.indexOf(id)]);
   const rl = roles.length ? need(pieces, 'roles') : null;
@@ -212,12 +223,12 @@ export function composeAddOn({ pieces, longAgentLines, sentLongAgent }) {
 // The four knob values the texts read, from a policy resolution (policy.resolveCell().knobs).
 export function rulesKnobs(knobs) {
   const v = (p) => (knobs && knobs[p] ? knobs[p].value : undefined);
-  return { level: v('rules.level'), strongLines: v('rules.strongLines'), longAgentLines: v('rules.longAgentLines'), pack: v('rules.pack'), roleLines: v('rules.roleLines') };
+  return { level: v('rules.level'), strongLines: v('rules.strongLines'), longAgentLines: v('rules.longAgentLines'), pack: v('rules.pack'), roleLines: v('rules.roleLines'), code: v('rules.code') };
 }
 
 // The rule that set each of those knobs, for telemetry ({ knob: source }).
 export function rulesSources(knobs) {
   const out = {};
-  for (const p of ['rules.level', 'rules.strongLines', 'rules.longAgentLines', 'rules.pack', 'rules.roleLines']) if (knobs && knobs[p]) out[p] = knobs[p].source;
+  for (const p of ['rules.level', 'rules.strongLines', 'rules.longAgentLines', 'rules.pack', 'rules.roleLines', 'rules.code']) if (knobs && knobs[p]) out[p] = knobs[p].source;
   return out;
 }

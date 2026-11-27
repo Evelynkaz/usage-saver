@@ -31,7 +31,7 @@ export const LIMITS = Object.freeze({
   seenWindows: 100000,
 });
 
-// Tokens per char of a tool result (the project notes: regression over a large set of cache-hit request pairs).
+// Tokens per char of a tool result (regression over a large set of cache-hit request pairs).
 export const TOOL_CHARS_PER_TOKEN = 2.24;
 // A successor started from a handoff, priced as PLAN §7 / Appendix A §8 do: 80k tokens written.
 export const SUCCESSOR_TOKENS = 80000;

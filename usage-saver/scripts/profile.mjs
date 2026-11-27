@@ -11,6 +11,7 @@ import * as io from '../lib/node-io.mjs';
 import * as lifecycle from '../lib/lifecycle.mjs';
 import * as compat from '../lib/compat.mjs';
 import * as compact from '../lib/compact.mjs';
+import * as rulesLib from '../lib/rules.mjs';
 import * as modelcard from '../lib/modelcard.mjs';
 
 // The config with the data folder's learned model cards laid over its `models` table (WP5 section 2.5), so a cell built
@@ -275,7 +276,7 @@ const STEP_DONE = { B2: true, B3: true, B4: true, B6: true, B7: true, B9: true, 
 
 // 0.4.5 FS7: `knobs` = the base cell's resolved knobs (the profile's policy table applied): the thresholds said here
 // are the ones that cell uses (STANDARD spills from 8000 chars, not the 12000 of defaults.json).
-function componentLines(c, knobs = null) {
+export function componentLines(c, knobs = null) {
   const L = [];
   const knob = (p, fallback) => (knobs && knobs[p] && knobs[p].value !== undefined && knobs[p].value !== null ? knobs[p].value : fallback);
   const levers = core.leversOn(c);
@@ -288,7 +289,11 @@ function componentLines(c, knobs = null) {
   // B2: the level text of each cell (lite, full, strong); the hunter pack's v0.2.1 block where it applies.
   const packText = `v2, ${core.buildRuleBlock(c).length} chars`;
   const text = c.rules.textFile ? `textFile ${c.rules.textFile}` : c.rules.text ? `inline text, ${c.rules.text.length} chars` : `built-in by cell: level lite / full / strong (config/rules/)${pack.enabled === false ? "" : `, the hunter pack ${packText}`}`;
-  L.push(`  C1 rules:   ${levers ? (c.rules.enabled ? 'on' : 'off') : off} (${text}; main session at SessionStart, agents at SubagentStart; ${c.rules.oncePerAgent ? 'once per agent, again after its compaction' : 'at every start'})`);
+  // 0.5.0 WP7 W4: the three code lines (rules.code) of the base cell; a text of the user's own replaces the block.
+  const codeValue = knob('rules.code', c.rules.code);
+  const codeFacts = rulesLib.CODE_FACTS[codeValue];
+  const codeWord = c.rules.textFile || c.rules.text ? 'no effect (your own text replaces the block)' : codeFacts ? `${codeValue} (${codeFacts.lines} lines, ${codeFacts.chars} chars) in the base cell` : 'off';
+  L.push(`  C1 rules:   ${levers ? (c.rules.enabled ? 'on' : 'off') : off} (${text}; main session at SessionStart, agents at SubagentStart; ${c.rules.oncePerAgent ? 'once per agent, again after its compaction' : 'at every start'}; code lines: ${codeWord})`);
   L.push(`  C2 outline: ${levers ? (c.shape.read.enabled ? 'on' : 'off') : off} (> ${c.shape.read.minLines} lines or > ${knob('shape.read.minChars', c.shape.read.minChars)} chars; ${c.shape.read.include.length} globs; never under ${c.shape.neverTrim.dirs.join('/, ')}/)`);
   L.push(`  C3 spill:   ${levers ? (c.shape.bash.enabled ? 'on' : 'off') : off} (> ${knob('shape.bash.minChars', c.shape.bash.minChars)} chars in the base cell; head ${c.shape.bash.headLines}, tail ${c.shape.bash.tailLines}, up to ${c.shape.bash.maxEvidenceLines} evidence lines; source views ${c.shape.neverTrim.sourceViews === false ? 'spill like any output (shape.neverTrim.sourceViews false)' : 'never trimmed'}; never under ${c.shape.neverTrim.dirs.join('/, ')}/)`);
   const noPattern = typeof c.spawnGuard.agentNameRegex !== 'string' || c.spawnGuard.agentNameRegex === '';

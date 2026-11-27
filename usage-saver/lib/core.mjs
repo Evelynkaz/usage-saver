@@ -2085,7 +2085,7 @@ const GUARD_MAINTENANCE = [
 ];
 // 0.4.4: these run on the prompt's OPENING only (promptOpening), so the guard fires when the prompt is written
 // for the agent (its role line, an instruction to follow its definition) and not when a study or a brief
-// merely names the definition further down (the vp-ttl false positive: "... from one definition
+// merely names the definition further down (a false positive: "... from one definition
 // (~/.claude/agents/hunter-finder.md)" on line 16 of a general-purpose prompt). A path counts only after an
 // instruction verb ("Follow ~/.claude/agents/hunter-finder.md"), not as a bare mention.
 // 0.4.5 FA2: `read` is not an instruction to BE the agent ("Read ~/.claude/agents/hunter-finder.md and report its

@@ -3,9 +3,9 @@
 // these functions, and hands the rewritten call to `next`.
 //
 // Item 3, fan-out: on 2.1.331 / 2.1.332 an Agent call without `run_in_background` runs in the background: every
-// child's result comes back as a task notification that wakes the parent (P5: 8 children -> 10 parent requests,
-// 578k tokens read from the cache). Asked `run_in_background: false`, the children run at once and their results
-// come back in the same turn (2 parent requests, 69k read, all 8 results delivered). Rewritten only when ONE
+// child's result comes back as a task notification that wakes the parent (P5: every child's notice is one more parent request,
+// each re-reading the cache). Asked `run_in_background: false`, the children run at once and their results
+// come back in the same turn (far fewer parent requests, every result delivered). Rewritten only when ONE
 // response holds two or more Agent calls, only for a call that starts an unnamed subagent (no `name`, no
 // `team_name`, no `resume`, no remote isolation) and only when the model left `run_in_background` out: a value
 // the model chose, either way, is never changed.

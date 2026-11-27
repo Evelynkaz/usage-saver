@@ -1,4 +1,4 @@
-// usage-saver agent ledger and lifecycle advice (B9; PLAN K9, §7 S2/S3, the project notes A1-A8,
+// usage-saver agent ledger and lifecycle advice (B9; PLAN K9, §7 S2/S3, A1-A8,
 // synergy G2/G3). Pure functions only: the mod (hooks/mod.mjs) feeds the ledger from agent.spawn, turn.step,
 // tool.call and $.agent.list(), and does every read and write; scripts/agents.mjs and scripts/audit.mjs read
 // the ledger's mirror file. Nothing here stops, spawns, resumes or re-routes an agent, and nothing here
@@ -411,11 +411,13 @@ function cacheStateIdle(rec, now, ttl, idle) {
 // The cost of waking the agent now (its whole context written to the cache again at its TTL's price) and of a
 // successor started from a handoff (B5's figure: 80k tokens written at the 1h price), from the one price table.
 export function wakeCosts(rec, prices) {
-  const p = rec ? priceFor(rec.model, prices) : null;
+  // WP5 round 6a: wake and warm at the card of the context's size, the successor at the card of its 80k handoff
+  const ctx = rec ? contextOf(rec) : 0;
+  const p = rec ? priceFor(rec.model, prices, ctx) : null;
   if (!p) return { wakeUsd: null, successorUsd: null, warmUsd: null };
-  const ctx = contextOf(rec);
+  const sp = priceFor(rec.model, prices, SUCCESSOR_TOKENS);
   const write = rec.ttl === '5m' ? p.cacheWrite5m : p.cacheWrite1h;
-  return { wakeUsd: (ctx * write) / 1e6, successorUsd: (SUCCESSOR_TOKENS * p.cacheWrite1h) / 1e6, warmUsd: (ctx * p.cacheRead) / 1e6 };
+  return { wakeUsd: (ctx * write) / 1e6, successorUsd: (SUCCESSOR_TOKENS * sp.cacheWrite1h) / 1e6, warmUsd: (ctx * p.cacheRead) / 1e6 };
 }
 
 // The kind a target's cell is evaluated with when the lead messages it: an ended subagent is resumed by the

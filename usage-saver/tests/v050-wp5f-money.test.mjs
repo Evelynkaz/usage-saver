@@ -43,7 +43,7 @@ test('F1 keepaliveCounters: both kinds are kept apart; a period is priced only w
 
 const ERR_PING = ev('ping', { usd: null, priceSource: 'table', outcome: 'api-error' });
 
-// public copy: test removed (it builds a report from tests/fixtures/b5-smoke, a real transcript that is not published)
+// public copy: test removed (it needs a fixture that is not part of the public copy)
 
 test('N3 the net sums the settles\' own netUsd, not the ping events of the selection: a settle whose pings lie before the selection and an unpriced period\'s priced pings do not distort it', () => {
   // a settle with its own net 0.48 and only a later ping in the selection
@@ -65,7 +65,7 @@ async function report(events) {
 }
 const kaLine = (text) => text.split('\n').find((l) => l.includes('keep-alive'));
 
-// public copy: test removed (it needs tests/fixtures/b5-smoke, a real transcript that is not published)
+// public copy: test removed (it needs a fixture that is not part of the public copy)
 
 // ---------------------------------------------------------------- doctor
 

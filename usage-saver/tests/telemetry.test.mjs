@@ -7,7 +7,7 @@ import { DEFAULTS, timed } from './helpers.mjs';
 
 const PRICES = DEFAULTS.stats.pricesPerMTok;
 
-test('the one price table: pinned to the team table (the project notes, PLAN), writes 1.25x / 2x input, every model of the class table priced', () => {
+test('the one price table: pinned to the team table (PLAN), writes 1.25x / 2x input, every model of the class table priced', () => {
   const pin = {
     'claude-fable-5-2': [8, 40, 0.2],
     'claude-mythos-5-2': [8, 40, 0.2],

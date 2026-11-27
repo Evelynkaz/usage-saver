@@ -10,7 +10,7 @@
 // no text of the user. Nothing here writes a model, an effort or a thinking setting; it only reads what it is given.
 //
 // The mod drives it (rounds 4a, 4b), the hooks and scripts read it through `withCards` (round 3). Nothing wires it
-// yet. Sources are named, never quoted: R5X (price-fit, intervals), R4H section 7 (the Haiku 5.5 step), DTS
+// yet. Sources are named, never quoted: the price fit (intervals), the Haiku 5.5 step, DTS
 // (the engine's type file, what the mod can read), P1 (the start observation).
 import { hashKey } from './core.mjs';
 import { PRICE_CLASSES, familyOf, normalizeModelId, resolveModelId } from './policy.mjs';
@@ -26,7 +26,7 @@ export const TOL_REL = 1e-6;
 export const TOL_ABS = 1e-9;
 // What every price-page model obeys (R3 section 1a, F8): a 5m write costs 1.25x input, a 1h write 2x, output 5x.
 export const TIE = Object.freeze({ w5: 1.25, w1: 2, out: 5 });
-// The worst read share on the price page (R5X Q2d): the keep-alive guard's card where Claude Code is seen to price a
+// The worst read share on the price page: the keep-alive guard's card where Claude Code is seen to price a
 // model nobody has a price for. It gives a share, never a dollar figure.
 export const BOUND_CARD = Object.freeze({ input: 1, cacheWrite5m: 1.25, cacheWrite1h: 2, cacheRead: 0.1, output: 5 });
 // One interval per request, closed on Claude Code's own figure after the step (P3); false = one per measure.

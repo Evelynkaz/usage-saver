@@ -249,9 +249,9 @@ for (const profileName of ['standard', 'strong']) {
       await runStart(hooks, $, deepFreeze({ cwd: '/w', surface: null, isInteractive: interactive }));
       for (const k of ['gp', 'mate', 'explore', 'custom', 'bare']) await spawn(hooks, $, k);
       const { placed, offered } = await renderAll(hooks, $, LOOPS);
-      // Placement: the session's (main cell): interactive defers DEFER_TOOLS the engine keeps in front.
+      // Placement: the session's (main cell): interactive and (0.5.0 WP7 A3) headless defer DEFER_TOOLS the engine keeps in front.
       for (const t of Object.keys(TOOLS)) {
-        const want = interactive && diet.DEFER_TOOLS.includes(t) && !TOOLS[t][1] ? 'deferred' : 'same';
+        const want = diet.DEFER_TOOLS.includes(t) && !TOOLS[t][1] ? 'deferred' : 'same';
         assert.equal(placed[t], want, `${t} placement`);
       }
       // Offers: the main session never loses a tool; STANDARD removes nothing; STRONG removes the optional

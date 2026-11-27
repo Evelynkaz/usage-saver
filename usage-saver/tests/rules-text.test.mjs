@@ -22,8 +22,11 @@ const RULES_DIR = path.join(ROOT, 'config', 'rules');
 
 const FILE_PINS = {
   // 0.4.0 item 9: the ranged-read line made tool-neutral (lite 449 -> 440, full 1318 -> 1309).
-  'lite.txt': ['d600432beaf5f3428ae7aa928c7f1dbd1201d6c229dfa61da367f831816ed870', 428],
-  'full.txt': ['5cd1f39cddcd4e0041d629b6c2a5658100f0836cbde7f1f8b3f0c5b0975cdfd2', 1297], // B3 review F9: the outline line reworded
+  // 0.5.0 WP7 W4: line 2 says "The user prefers" (was "The operator prefers": 4 chars shorter in each).
+  'lite.txt': ['76fe089b1d1a850b6ffc1186a300e43317cbf955891250d81c0b253dcb82d487', 424],
+  'full.txt': ['8ed416e32c29ac2bc2dd5bbc4ddfbfb851457b85912bcc2b57ac14de0f1d43bf', 1293], // B3 review F9: the outline line reworded
+  // 0.5.0 WP7 W4: the three code lines (rules.code = min).
+  'code-min.txt': ['8e7f0a4f8c4d039055323a8afed4f15a2e4acc8c58b8e28c400d8a744c33a67b', 486],
   'saved-output.txt': ['50e438bb140c69fc48f1c4b71294b50566a750fa401b171b381949f63ea6f3d7', 119],
   'outline.txt': ['515ec8899e0362affa7de0d35c2a1888c137c69f256266e9dd74525cc8bff9b1', 129], // B3 review F9
   'strong.txt': ['dea43829180e137c5b7bd921985193e046a0df2699dc5b61ef52de1fc4ea0a61', 436], // B2 review F8: scope line
@@ -35,23 +38,23 @@ const FILE_PINS = {
 
 // The composed text of the common cells (what an agent or the main session actually receives).
 const CELL_PINS = {
-  lite: [{ level: 'lite' }, { bash: false, read: false }, '653a801862cb545aa28c80facd5739a0e5023a136cac0d05efe51443eb0780e4', 427],
-  'lite + saved-output (G1)': [{ level: 'lite' }, { bash: true, read: true }, '6e9277932cc7c08aa9003319f89e45a928eb4e1731137fb0f5eb757a32cc00ec', 546],
-  full: [{ level: 'full' }, { bash: true, read: true }, '0d47d31155f83ed840e5323768293741a1c662fc3126fb867e9e4a141965d696', 1296],
+  lite: [{ level: 'lite' }, { bash: false, read: false }, 'bf842369d8f4569624b7713b9a284d3db88eaad83d0aee0b878a7e2fdfb0d02e', 423],
+  'lite + saved-output (G1)': [{ level: 'lite' }, { bash: true, read: true }, '4d5e4415ef215772e8cadfe3628cda3879ae4efe16f976619427ea1294426856', 542],
+  full: [{ level: 'full' }, { bash: true, read: true }, 'a54b0bda90175acabf820503de93acab25e052439b15580b7cb2d61635f0f793', 1292],
   // B2 review F1: where Read shaping does not act (from B3: only with shape.read.enabled off) full goes out
   // without the outline line.
-  'full, C2 not acting': [{ level: 'full' }, { bash: true, read: false }, 'e675a3d76c0abde7b4d67516f7e3b833fab71edfab821e8274571cf7fd5a86ad', 1167],
-  'full + 3 long-agent lines': [{ level: 'full', longAgentLines: ['patch-data-files', 'save-rerun-scripts', 'no-bash-description'] }, { bash: true, read: true }, 'd24ef85a6db7e7b60315c4dd39938e24f736f0a0c19f5b5eebf341a491b0d826', 1670],
-  'full + 3 long-agent lines, C2 not acting': [{ level: 'full', longAgentLines: ['patch-data-files', 'save-rerun-scripts', 'no-bash-description'] }, { bash: true, read: false }, 'be49ed58f04d0e321a6a29e5a4875ca08a51ed0d7c2b830b041825c451a70406', 1541],
-  'strong (tools, scope)': [{ level: 'strong', strongLines: ['tools', 'scope'] }, { bash: true, read: true }, 'd90c09d2a83f0405d9e2ea6bd7546286fe43016815a6e23f765be112bda903e9', 1732],
-  'strong (tools, scope), C2 not acting': [{ level: 'strong', strongLines: ['tools', 'scope'] }, { bash: true, read: false }, '7b3f8ca380d928bb601d45455dab9053a06998b43564a82cc6c993c16a3892c5', 1603],
-  'strong (tools-middle)': [{ level: 'strong', strongLines: ['tools-middle'] }, { bash: true, read: true }, 'c76c2d5eedacba86dda2935c78d26d72c7643dc7c70501c0011f5e6083c545f3', 1375],
+  'full, C2 not acting': [{ level: 'full' }, { bash: true, read: false }, 'ed0ac505871ee0cf8a88a9d2e128e74ccfbf0441098b4b5df3a4c2eee55e9c56', 1163],
+  'full + 3 long-agent lines': [{ level: 'full', longAgentLines: ['patch-data-files', 'save-rerun-scripts', 'no-bash-description'] }, { bash: true, read: true }, 'b7eac8497bd67f3e34627afda8f7fd6b82382f9eb1ccab48c65787dc17829dd9', 1666],
+  'full + 3 long-agent lines, C2 not acting': [{ level: 'full', longAgentLines: ['patch-data-files', 'save-rerun-scripts', 'no-bash-description'] }, { bash: true, read: false }, '139df72c8f24a7ee8f816278332518cbef792e002b27bb0c0de9e7318e242d00', 1537],
+  'strong (tools, scope)': [{ level: 'strong', strongLines: ['tools', 'scope'] }, { bash: true, read: true }, '4810fe33a50f57c530a09fd3b06ebbbbbec678e0676a437c1d16e81f4a799b42', 1728],
+  'strong (tools, scope), C2 not acting': [{ level: 'strong', strongLines: ['tools', 'scope'] }, { bash: true, read: false }, '2aeb72f9ab322695ccd4a38be6a51caf4f510c9e9b4ae7f4483c68febb549604', 1599],
+  'strong (tools-middle)': [{ level: 'strong', strongLines: ['tools-middle'] }, { bash: true, read: true }, '4c43542c01480f5968ecd1bfaa6ac98beb12e88e90558a2d81569e12f7cc1d45', 1371],
   // 0.4.0 item 9: the role lines, last (STANDARD: the teammate's on teammates; 0.4.1 item 8: main loops get none, the
   // lead's line only from a user overlay, same bytes as 0.4.0).
-  'lite + saved-output + lead line (main, overlay)': [{ level: 'lite', roleLines: ['lead-shared-brief'] }, { bash: true, read: true }, 'f34af210c1567db8625eba2abbe995660c5023d0545776cccd05c31e4111171c', 685],
-  'full + lead line (main, overlay)': [{ level: 'full', roleLines: ['lead-shared-brief'] }, { bash: true, read: true }, 'feba1c482bb8753eae0b087f877adf68bb9750ca13bd8c4ca6e6cf1b16ea16c3', 1435],
-  'lite + 3 long-agent lines + teammate line': [{ level: 'lite', longAgentLines: ['patch-data-files', 'save-rerun-scripts', 'no-bash-description'], roleLines: ['teammate-one-message'] }, { bash: true, read: true }, 'e615a7862b5663b8d103ec2a7b92b17154a2fa56e405d0189ee47eac1ed57cb1', 1079],
-  'full + 3 long-agent lines + teammate line': [{ level: 'full', longAgentLines: ['patch-data-files', 'save-rerun-scripts', 'no-bash-description'], roleLines: ['teammate-one-message'] }, { bash: true, read: true }, '47fafc946af82737c186f7aa134ce26612afe803dd615c1cda9932460217d3e5', 1829],
+  'lite + saved-output + lead line (main, overlay)': [{ level: 'lite', roleLines: ['lead-shared-brief'] }, { bash: true, read: true }, '0f52d304e89eeaddc299847d84fed5131a8f22236992dc7afdb4d062e406e30c', 681],
+  'full + lead line (main, overlay)': [{ level: 'full', roleLines: ['lead-shared-brief'] }, { bash: true, read: true }, 'c67fdc75f1f931bac11c24587b2d0b9dac9d1735e247bc163cee172201915af1', 1431],
+  'lite + 3 long-agent lines + teammate line': [{ level: 'lite', longAgentLines: ['patch-data-files', 'save-rerun-scripts', 'no-bash-description'], roleLines: ['teammate-one-message'] }, { bash: true, read: true }, '28fcdaffb5adfa8e53863f812953bc3de13e51687e1bd476e89ac6cc09c2164f', 1075],
+  'full + 3 long-agent lines + teammate line': [{ level: 'full', longAgentLines: ['patch-data-files', 'save-rerun-scripts', 'no-bash-description'], roleLines: ['teammate-one-message'] }, { bash: true, read: true }, '7e524c0d8376d60e4a712a8ee403168a0d19a387342851f10c32e4ea2fff5e54', 1825],
 };
 
 const loaded = io.loadRuleTexts({ root: ROOT });
@@ -157,8 +160,8 @@ test('budgets (chars / 3.0): lite <= 150, the G1 saved-output line <= 40, full <
     assert.equal(budget, plan, `${name}: the budget in rules.mjs is the PLAN's`);
     assert.ok(have <= budget, `${name}: ${have} tokens (est.) over the budget ${budget}`);
   }
-  // The measured sizes the the build notes states.
-  assert.deepEqual([lite.length, liteSaved.length, full.length, strong.length], [427, 546, 1296, 1732], 'B2 review F8: the scope line is 3 chars shorter; B3 review F9: the outline line 9; 0.4.0 item 9: the ranged-read line 9');
+  // The measured sizes.
+  assert.deepEqual([lite.length, liteSaved.length, full.length, strong.length], [423, 542, 1292, 1728], 'B2 review F8: the scope line is 3 chars shorter; B3 review F9: the outline line 9; 0.4.0 item 9: the ranged-read line 9; 0.5.0 WP7 W4: "user" for "operator", 4 chars');
   // 0.4.0 item 9: a block grows by one role line at most, each line under 200 chars with its newline.
   for (const l of pieces.roles) assert.ok(l.length + 1 <= 200, `${l.length + 1} chars`);
   assert.deepEqual([rules.ROLE_IDS, pieces.roles.length], [['lead-shared-brief', 'teammate-one-message'], 2], '0.4.1 item 8: the lead id stays valid (opt-in)');
@@ -395,13 +398,19 @@ test('§4 grid: the level, pack, strong lines and long-agent lines of every mode
             const label = `${profile} ${model} ${kind} ${effort} ${role}`;
             assert.equal(r.pack, pack ? 'hunter-v2' : 'none', `${label}: pack`);
             let level;
-            if (profile === 'standard') level = cls === 'r025' ? 'full' : 'lite';
+            // 0.5.0 WP7 W4: STANDARD gives a headless main session the lite block for every class (rule headless-lite).
+            if (profile === 'standard') level = cls === 'r025' && kind !== 'main-headless' ? 'full' : 'lite';
             // WP5 D2 (round 3): a model of class `unknown` (no model: the grid's unknown-model) matches no class rule: STRONG gives it
             // the lite text (was full via `others-full`, which names r05 / r10).
             else level = cls === 'unknown' ? 'lite' : cls === 'r025' && ['xhigh', 'max'].includes(effort) ? 'strong' : 'full';
             assert.equal(r.level, level, `${label}: level`);
+            // 0.5.0 WP7 W4: the code lines (rules.code min) go to every cell without a pack, except the review role (its type
+            // name matches the readers rule); where they are on, level strong drops its `scope` line.
+            const codeOn = !pack && role !== 'review';
+            assert.equal(r.lines.code, codeOn ? 'min' : null, `${label}: code lines`);
+            assert.equal(r.text.includes(pieces.codeMin[0]), codeOn, `${label}: code lines in the text`);
             let strong = [];
-            if (level === 'strong') strong = pack || role === 'review' ? ['tools-middle'] : ['tools', 'scope'];
+            if (level === 'strong') strong = pack || role === 'review' ? ['tools-middle'] : codeOn ? ['tools'] : ['tools', 'scope'];
             assert.deepEqual(r.lines.strong, strong, `${label}: strong lines`);
             assert.deepEqual(r.lines.longAgent, long ? (profile === 'strong' ? LONG6 : LONG3) : [], `${label}: long-agent lines`);
             assert.equal(r.lines.savedOutput, !pack, `${label}: the G1 line (a pack has its own)`);
@@ -418,23 +427,26 @@ test('§4 grid: the level, pack, strong lines and long-agent lines of every mode
 test('§4 grid: the default text of the common cells (sizes, and the exact bytes of the two most frequent)', () => {
   const haikuMain = cellText({ profile: 'standard', model: 'claude-haiku-5-5', kind: 'main-headless' });
   // 0.4.1 item 8: a main loop's text has no role line again (no shipped profile sends the lead's shared-brief line).
-  assert.equal(haikuMain.text, [...pieces.lite, pieces.savedOutput[0]].join('\n'));
+  // 0.5.0 WP7 W4: + the three code lines (STANDARD sets rules.code min).
+  assert.equal(haikuMain.text, [...pieces.lite, pieces.savedOutput[0], ...pieces.codeMin].join('\n'));
   const opusAgent = cellText({ profile: 'standard', model: 'claude-opus-5-5', kind: 'subagent-oneshot', agentType: 'general-purpose' });
   assert.equal(opusAgent.text, haikuMain.text, 'one text for every lite agent cell and the lite main: one cached prefix');
   // B2 review F1: the outline line goes where Read shaping acts; B3: that is every cell, so full / strong cells
   // get full.txt whole.
   const fullNoOutline = pieces.full;
   const fableMain = cellText({ profile: 'standard', model: 'claude-fable-5-2', kind: 'main-interactive' });
-  assert.equal(fableMain.text, fullNoOutline.join('\n'));
+  assert.equal(fableMain.text, [...fullNoOutline, ...pieces.codeMin].join('\n'));
   const fableMate = cellText({ profile: 'standard', model: 'claude-fable-5-2', kind: 'teammate', name: 'fable-A' });
-  assert.equal(fableMate.text, [...fullNoOutline, ...pieces.longAgent.slice(0, 3), pieces.roles[1]].join('\n'));
+  assert.equal(fableMate.text, [...fullNoOutline, ...pieces.codeMin, ...pieces.longAgent.slice(0, 3), pieces.roles[1]].join('\n'));
   const mythosMate = cellText({ profile: 'standard', model: 'claude-mythos-5-2', kind: 'teammate', name: 'mythos-A' });
   assert.equal(mythosMate.text, [PACK, pieces.addOnHeader[0], ...pieces.longAgent.slice(0, 3), pieces.roles[1]].join('\n'), 'B2 review F6: header between the pack and its extra lines');
   const fableMax = cellText({ profile: 'strong', model: 'claude-fable-5-2', kind: 'subagent-oneshot', effort: 'max', agentType: 'general-purpose' });
-  assert.equal(fableMax.text, [...fullNoOutline, ...pieces.strong].join('\n'));
+  assert.equal(fableMax.text, [...fullNoOutline, pieces.strong[0], ...pieces.codeMin].join('\n'), '0.5.0 WP7 W4: the code lines replace the scope line');
   const sizes = Object.fromEntries(Object.entries({ haikuMain, fableMain, fableMate, mythosMate, fableMax }).map(([k, v]) => [k, v.text.length]));
   // B3: full cells carry the outline line again (1,326 = full.txt; B2 review F1 had 1,188 / 1,562 / 1,624 without it).
   // 0.4.0 item 9: -9 chars (the ranged-read line), +159 (teammate line on teammates); 0.4.1 item 8: -139 on main
   // (the lead line gone).
-  assert.deepEqual(sizes, { haikuMain: 546, fableMain: 1296, fableMate: 1829, mythosMate: 3057, fableMax: 1732 });
+  // 0.5.0 WP7 W4: -4 chars each ("user" for "operator"), +486 (a newline and the three code lines) on every cell without a pack;
+  // the pack cell is unchanged; the strong cell has the code lines in place of its scope line.
+  assert.deepEqual(sizes, { haikuMain: 1028, fableMain: 1778, fableMate: 2311, mythosMate: 3057, fableMax: 2095 });
 });

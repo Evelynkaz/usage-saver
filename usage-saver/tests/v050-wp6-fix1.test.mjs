@@ -14,7 +14,7 @@ const PRICES = DEFAULTS.stats.pricesPerMTok;
 const T0 = Date.UTC(2026, 10, 26, 12, 0, 0);
 const applied = (session, w) => ({ ts: new Date(T0 - 1000).toISOString(), session, agent: null, component: 'lifecycle', action: 'applied', switches: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(w) } });
 
-// public copy: test removed (it needs tests/fixtures/b5-smoke, a real transcript that is not published)
+// public copy: test removed (it needs a fixture that is not part of the public copy)
 
 test('F2: a bill that rounds to zero prints no NaN or Infinity, and the share stays inside its range', () => {
   const requests = [0, 1].map((i) => ({ session: 's1', agent: null, ts: T0 + i * 60000, model: 'claude-opus-5-5', in: 1, cr: i ? 10 : 0, cw: i ? 1 : 10, cw5: 0, cw1: i ? 1 : 10, out: 1, think: 0, compact: null }));

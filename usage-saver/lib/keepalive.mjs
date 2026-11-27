@@ -1,14 +1,17 @@
-// usage-saver keep-alive (B9b; PLAN K9b, §4 STANDARD rules 8 / 8s / 8a / 8b / 8c, §6.5, project decision,
-// the project notes). Pure functions only: hooks/mod.mjs keeps the timers, makes the one ping
+// usage-saver keep-alive (B9b; PLAN K9b, §4 STANDARD rules 8 / 8s / 8a / 8b / 8c, §6.5, project decision).
+// Pure functions only: hooks/mod.mjs keeps the timers, makes the one ping
 // call and does every read and write.
 //
-// What a ping is: one tool-less fork of the idle loop that re-sends that loop's own last request (its model,
-// system prompt, tools and messages, at its own effort) with one short user message after it, so the API
-// reads the loop's whole context from the cache and renews the cache entry. The loop itself takes no turn
-// and nothing is written to its conversation. Main session: `$.model.fork({ prompt })` (the argument is the
-// prompt ALONE: no model, no effort, no thinking setting); a subagent: `$.agent.spawn` fork with
-// `parentAgentId`, its report consumed, every tool call of the fork refused by the mod (the fork copies its
-// parent's tools and permission mode; the prompt alone is no guard). Which loops (STANDARD): the interactive
+// What a ping is: one fork of the idle loop that re-sends that loop's own last request (its model, system
+// prompt, tools and messages, at its own effort) with one short user message after it, so the API reads the
+// loop's whole context from the cache and renews the cache entry. The fork carries the loop's own tool list (that
+// is what lets it read the cache) but cannot use it. The loop itself takes no turn and nothing is written to its
+// conversation. Main session: `$.model.fork({ prompt })` (the argument is the prompt ALONE: no model, no effort,
+// no thinking setting); Claude Code refuses every tool call of such a fork, and the mod refuses it too (rule P:
+// a tool call from an agent id the plugin does not know while that fork is in flight; measured on 2.1.332: 124
+// pings, no tool attempt, nothing ran). A subagent: `$.agent.spawn` fork with `parentAgentId`, its report
+// consumed; Claude Code would let it run tools (it copies its parent's tools and permission mode), so the mod
+// refuses each tool call before anything runs (the prompt alone is no guard). Which loops (STANDARD): the interactive
 // main loop from 50k, and subagents the lead has resumed at least once (kind `subagent-resumed`, rule
 // `keepalive-resumed`) from 200k; one-shot and background subagents off; teammates never (the engine refuses a
 // fork of one).
@@ -28,7 +31,11 @@
 //   period that failed or only partly read the cache, and the data folder's measured keep-alive net of the
 //   loop's class (main / agent) not negative (netGuard).
 // Each ping goes LEAD_MS before the cache entry would end (it runs from the start of the loop's last request,
-// or from the last ping that renewed it), and never in the last LATE_MS of it.
+// or from the last ping that renewed it), and never in the last LATE_MS of it. 0.5.0 WP7 W2: the FIRST ping of a
+// main idle where Claude Code's idle compaction may act (`icMayAct`) goes after that compaction's last possible
+// moment instead (Claude Code compacts at 0.9 x the cache lifetime after the start of the last main request; a ping
+// before it renews a cache the compaction makes useless), and a compaction seen during the idle ends its pings
+// (`icSeenAt`; the idle settles `compacted`, never a cache miss).
 import { priceFor, costOf, TTL_MS, TTL_SLACK_MS, SCHEMA_VERSION } from './telemetry.mjs';
 import { normalizeModelId } from './policy.mjs';
 import { goneNow } from './ledger.mjs';
@@ -45,6 +52,16 @@ export const LEGACY_FORK_DESCRIPTION = 'mythos-saver keep-alive'; // legacy-0.4.
 export const isKaDescription = (d) => d === FORK_DESCRIPTION || d === LEGACY_FORK_DESCRIPTION;
 export const LEAD_MS = Object.freeze({ '1h': 6 * 60000, '5m': 75000 });
 export const LATE_MS = 20000;
+// 0.5.0 WP7 W2 (measured, R7-IDLE): Claude Code's idle compaction fires IC_SHARE x the cache lifetime after the START of the
+// last main request (54:00 on 1h); the first ping then waits IC_LATE_MS + IC_WAIT_MS more (the compaction took 18-19 s
+// from its hook to its end). It acts from IC_MIN_TOKENS_DEFAULT tokens (env CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS, floor
+// IC_MIN_TOKENS_FLOOR); a context of IC_CTX_MARGIN x that counts (the ledger's figure is an estimate of the request's).
+export const IC_SHARE = 0.9;
+export const IC_LATE_MS = 60000;
+export const IC_WAIT_MS = 120000;
+export const IC_MIN_TOKENS_DEFAULT = 200000;
+export const IC_MIN_TOKENS_FLOOR = 100000;
+export const IC_CTX_MARGIN = 0.9;
 // 0.5.0 (WP3 D5, review m2): the upper context guard. A ping forks the whole context plus its prompt; with no
 // compaction window of the plugin's own an idle loop can sit near the model's limit, and a ping there can pass it.
 // No ping when the context plus one more round and the largest reply (as compact.AFTER_ROUND_HEADROOM) would not
@@ -52,8 +69,8 @@ export const LATE_MS = 20000;
 export const KA_LIMIT_HEADROOM = 124000;
 // The ping's own tail (its prompt and framing): never cached, paid at the input price.
 export const PING_TAIL_TOKENS = 80;
-// Output tokens assumed for a ping before one was measured in the session: a main-loop fork (tool-less, asked to
-// answer straight away) measured 4-20 at Fable 5.2 max (a probe run) and 4 on Haiku 5.5 (B9b probe): 3x the top;
+// Output tokens assumed for a ping before one was measured in the session: a main-loop fork (its tool calls refused,
+// asked to answer straight away) measured 4-20 at Fable 5.2 max (a probe run) and 4 on Haiku 5.5 (B9b probe): 3x the top;
 // a subagent fork (it has its tools; WAKE-CACHE's bracket for a thinking agent's end of turn is 230-800): 400.
 export const DEFAULT_PING_OUT_MAIN = 60;
 export const DEFAULT_PING_OUT = 400;
@@ -129,10 +146,18 @@ export function touchAt(idle) {
   return t;
 }
 
-// When the next ping is due (null: no known TTL).
-export function dueAt(idle) {
+// Whether Claude Code's idle compaction may act on this idle: a 1h main loop, the setting not known off, the context at
+// or above (a margin of) its threshold, and no ping has renewed the cache yet (its timer runs from main-loop requests
+// only, so after the first ping it can only find the cache lapsed). `ic` = { known: 'on' | 'unknown' | 'off', minTokens }.
+export function icMayAct(idle, ic) {
+  return !!idle && idle.loop === 'main' && idle.ttl === '1h' && isObj(ic) && ic.known !== 'off' && typeof ic.minTokens === 'number' && idle.ctx >= IC_CTX_MARGIN * ic.minTokens && touchAt(idle) === idle.at;
+}
+
+// When the next ping is due (null: no known TTL). `ic` (optional): see icMayAct; absent = the due time of 0.4.6.
+export function dueAt(idle, ic) {
   const t = touchAt(idle);
   if (t === null || !idle || !TTL_MS[idle.ttl]) return null;
+  if (icMayAct(idle, ic)) return Math.min(t + IC_SHARE * TTL_MS[idle.ttl] + IC_LATE_MS + IC_WAIT_MS, t + TTL_MS[idle.ttl] - LATE_MS - 60000);
   return t + TTL_MS[idle.ttl] - LEAD_MS[idle.ttl];
 }
 
@@ -190,13 +215,17 @@ export const isClaim = (name) => typeof name === 'string' && /^\d+-[A-Za-z0-9_-]
 // 'table'. A price always wins over the bound.
 export const BOUND_PRICES = Object.freeze({ input: 1, cacheWrite5m: 1.25, cacheWrite1h: 2, cacheRead: 0.1, output: 5 }); // = modelcard.mjs BOUND_CARD (a test pins them equal; this module may not import it)
 export function pingCosts({ ctx, model, ttl, outTokens, prices, bound }) {
-  const known = priceFor(model, prices);
+  // WP5 round 6a: the ping is priced at the card of its own prompt (ctx + its tail); the re-write it prevents, and the
+  // read it replaces, at the card of the context (a model with a prompt-size step changes card between the two).
+  const c = num(ctx);
+  const known = priceFor(model, prices, c);
+  const knownPing = priceFor(model, prices, c + PING_TAIL_TOKENS);
   const p = known || (bound === true ? BOUND_PRICES : null);
   if (!p) return { pingUsd: null, rewriteUsd: null, avoidUsd: null, share: null };
-  const c = num(ctx);
+  const pp = known && knownPing ? knownPing : p;
   const write = ttl === '5m' ? p.cacheWrite5m : p.cacheWrite1h;
   const out = Number.isFinite(outTokens) && outTokens >= 0 ? outTokens : DEFAULT_PING_OUT;
-  const pingUsd = (c * p.cacheRead + PING_TAIL_TOKENS * p.input + out * p.output) / 1e6;
+  const pingUsd = (c * pp.cacheRead + PING_TAIL_TOKENS * pp.input + out * pp.output) / 1e6;
   const rewriteUsd = (c * write) / 1e6;
   const avoidUsd = (c * (write - p.cacheRead)) / 1e6;
   const share = avoidUsd > 0 ? round(pingUsd / avoidUsd, 4) : null;
@@ -231,6 +260,9 @@ export function pingDecision(x) {
   if (idle.loop === 'main' && typeof x.personAt === 'number' && x.personAt >= idle.endAt) return r('person-back');
   if (!TTL_MS[idle.ttl]) return r('ttl-unknown');
   if (idle.ttl === '5m' && !(conf && conf.allow5m)) return r('ttl-5m');
+  // 0.5.0 WP7 W2: a main compaction (auto / precompute) was seen during this idle: the cache the pings kept warm is the
+  // old conversation's; no ping reads it for the person (a fork of the compacted conversation would look like a miss).
+  if (typeof idle.icSeenAt === 'number' && idle.icSeenAt >= idle.endAt) return r('idle-compaction');
   if (!(idle.ctx >= num(knobs.minContext))) return r('below-floor');
   // The model's window: unknown means 1M (it can only be smaller, and a context cannot exceed its real window).
   const mw = Number.isFinite(x.modelWindow) && x.modelWindow > 0 ? x.modelWindow : 1000000;
@@ -245,7 +277,7 @@ export function pingDecision(x) {
   const last = pings[pings.length - 1];
   if (last && last.outcome !== 'answered' && last.outcome !== 'empty-reply') return r('ping-failed');
   if (last && last.renewed !== true) return r('partial-hit');
-  const due = dueAt(idle);
+  const due = dueAt(idle, x.ic);
   const end = touchAt(idle) + TTL_MS[idle.ttl];
   if (now < due) return r('not-due', false, { dueAt: due });
   if (now > end - LATE_MS) return r('too-late');
@@ -261,7 +293,7 @@ export function pingDecision(x) {
   // Fix round 5b (N2): the never-bridged pause fed by unpriced periods holds only for a model priced by the bound.
   if (x.netPausedUnpriced === true && c.priceSource === 'bound') return r('net-negative');
   if (c.share >num(conf && conf.maxPingShare)) return r('gate-cost', true, c);
-  return { ok: true, reason: null, final: false, facts: { ...c, peak, usageAgeMs: u.ageMs, usageBand: u.band, n: pings.length + 1, idleMs: now - idle.endAt, leftMs: end - now } };
+  return { ok: true, reason: null, final: false, facts: { ...c, peak, usageAgeMs: u.ageMs, usageBand: u.band, n: pings.length + 1, idleMs: now - idle.endAt, leftMs: end - now, ...(icMayAct(idle, x.ic) ? { ic: true } : {}) } };
 }
 
 // One ping's outcome from the engine's answer. `answer`: $.model.fork's result (or a subagent fork's summed
@@ -275,7 +307,8 @@ export function pingOutcome({ answer, ctx, ttl, model, prices, at, ms }) {
   const inp = u ? num(u.input_tokens) : 0;
   const out = u ? num(u.output_tokens) : 0;
   const share = num(ctx) > 0 && u ? round(cr / num(ctx), 4) : null;
-  const p = priceFor(model, prices);
+  // WP5 round 6a: priced at the card of the ping's own prompt (input + read + write), as `/cost` does
+  const p = priceFor(model, prices, inp + cr + cw);
   const usd = p && u ? round(costOf({ in: inp, out, cr, cw, cw5: ttl === '5m' ? cw : 0, cw1: ttl === '1h' ? cw : 0 }, p)) : null;
   return {
     at,
@@ -317,12 +350,15 @@ export function pingVerdict(p) {
 //   bridged  it came back after that point and read the renewed cache: the re-write was avoided
 //   lapsed   it came back after the pings ran out and the cache had lapsed anyway
 //   ended    the session ended (or was cleared) before it came back
+//   compacted  a main compaction (idle compaction) came during the idle: the old cache is no use to the return, whatever
+//              it read; nothing was avoided, and it is no cache-miss evidence (0.5.0 WP7 W2)
 export function settleIdle({ idle, returnAt, cr, prices }) {
   if (!isObj(idle) || !Array.isArray(idle.pings) || !idle.pings.length) return null;
   const pingUsd = round(idle.pings.reduce((s, p) => s + (p && typeof p.usd === 'number' ? p.usd : 0), 0));
   const priced = idle.pings.every((p) => p && (typeof p.usd === 'number' || !p.usage));
   let outcome;
-  if (typeof returnAt !== 'number') outcome = 'ended';
+  if (typeof idle.icSeenAt === 'number') outcome = 'compacted';
+  else if (typeof returnAt !== 'number') outcome = 'ended';
   else if (TTL_MS[idle.ttl] && returnAt <= idle.at + TTL_MS[idle.ttl]) outcome = 'early';
   else outcome = num(cr) >= BRIDGE_SHARE * num(idle.ctx) ? 'bridged' : 'lapsed';
   const c = pingCosts({ ctx: idle.ctx, model: idle.model, ttl: idle.ttl, outTokens: 0, prices });

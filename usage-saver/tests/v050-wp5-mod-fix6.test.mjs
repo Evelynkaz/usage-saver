@@ -211,6 +211,36 @@ test('R1 an agent-only KNOWN model (a Sonnet 5.5 subagent under another main mod
   assert.ok(kinds(b).includes('seed-confirmed'), JSON.stringify(kinds(b)));
 });
 
+// Learner R1b: "known to Claude Code by its price" is an exact key of the SHIPPED table, not a containment match and not a
+// price the user added.
+test('R1b an agent-only id that merely CONTAINS a shipped id (corp-claude-sonnet-5-5, claude-sonnet-5-5-finetune) with ccKnows.price true is not known: no card, cc-unknown', async () => {
+  for (const id of ['corp-claude-sonnet-5-5', 'claude-sonnet-5-5-finetune', 'my-claude-opus-5-5']) {
+    const c = mc.emptyCard(id, CTX);
+    c.ccKnows = { window: null, price: true, label: null };
+    const agents = [{ id: 'a1', model: id, type: 'general-purpose', status: 'running', kind: 'subagent' }];
+    const b = boot({ agents, files: { [fileOf(id)]: cardText(c) } });
+    await start(b);
+    const xs = [U1, U2, U3, U4, U5];
+    for (let i = 0; i < xs.length; i++) await step(b, agentEv('a1', id, i), xs[i]);
+    assert.equal(learnedOf(b, id), null, `no card for ${id}`);
+    assert.ok(b.st.cardAcc.kept['cc-unknown'] > 0, `${id} ${JSON.stringify(b.st.cardAcc.kept)}`);
+  }
+});
+
+test('R1b a price entry the USER added for an unknown id does not make it known', async () => {
+  const c = mc.emptyCard(OTHER, CTX);
+  c.ccKnows = { window: null, price: true, label: null };
+  const own = { input: 3, output: 15, cacheWrite5m: 3.75, cacheWrite1h: 6, cacheRead: 0.3 };
+  const files = { [fileOf(OTHER)]: cardText(c), '/data/config.json': JSON.stringify({ version: 2, stats: { pricesPerMTok: { [OTHER]: own } } }) };
+  const agents = [{ id: 'a1', model: OTHER, type: 'general-purpose', status: 'running', kind: 'subagent' }];
+  const b = boot({ agents, files });
+  await start(b);
+  const xs = [U1, U2, U3, U4, U5];
+  for (let i = 0; i < xs.length; i++) await step(b, agentEv('a1', OTHER, i), xs[i]);
+  assert.equal(learnedOf(b, OTHER), null, 'no card');
+  assert.ok(b.st.cardAcc.kept['cc-unknown'] > 0, JSON.stringify(b.st.cardAcc.kept));
+});
+
 test('R1 an agent-only unknown id whose STORED card carries label true from an earlier main session still learns', async () => {
   const c = mc.emptyCard(OTHER, CTX);
   c.ccKnows = { window: null, price: null, label: true };

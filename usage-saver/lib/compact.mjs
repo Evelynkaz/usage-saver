@@ -546,7 +546,7 @@ export function prefixEstimate(messages, firstIndex, lastCtx) {
 // reachable head was not read (release fixes F5, below), else none.
 // Pre-release round (stub re-probes, M6): the estimate takes the history tail at 3 chars per token, and token-dense
 // results (code: ~1.65 chars per token on Sonnet / Opus / Fable) make it far larger than the real readable prefix
-// (probes at 80k: estimated ~40k, real ~7.3k, read 7.3k = a full hit). At a few hundred k tokens of code the
+// (a probe at 80k: the estimate was several times the real prefix, which was read in full = a full hit). At a few hundred k tokens of code the
 // ratio falls under a tenth while the cache is whole, which tripped the stub falsely; a request that read the
 // system prompt and tools is no evidence of a broken prefix.
 export const CACHE_FAIL_ABS = 2048;
@@ -645,7 +645,7 @@ export function attachmentsAfterResults(jsonl) {
 // Whether a history ends in a tool round the model has not answered yet (its last message: the user row of
 // tool results). An auto check there comes right after a batch: verify P10 measured a summary request reading
 // 0.71-0.75 of its prompt from the cache there and 0.97 after one more reply (the batch is not cached yet), and
-// an auto compaction inside a batch writing the batch twice (35-37k).
+// an auto compaction inside a batch writing the batch twice.
 export function endsInToolRound(messages) {
   if (!Array.isArray(messages) || messages.length === 0) return false;
   const m = messages[messages.length - 1];

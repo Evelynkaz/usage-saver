@@ -30,6 +30,7 @@
     "strongLines": [],
     "longAgentLines": [],
     "roleLines": [],
+    "code": "off",
     "pack": "none",
     "byModel": {},
     "oncePerAgent": true,

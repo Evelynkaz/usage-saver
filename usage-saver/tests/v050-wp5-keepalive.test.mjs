@@ -361,7 +361,8 @@ test('FF the ceiling: exceededAt of the model\'s card lowers the window (650k id
   await fireAt(lowered, T0 + 54 * M);
   assert.equal(lowered.f.forks.length, 0);
   assert.ok(stops(lowered).includes('near-limit'), JSON.stringify(stops(lowered)));
-  const control = setup({ model: 'claude-haiku-5-5', modelLabel: 'Haiku 5.5', cards: [known('claude-haiku-5-5')] });
+  // W2: idle compaction known off keeps this test about the ceiling (a 650k first ping is otherwise due at 57 min)
+  const control = setup({ model: 'claude-haiku-5-5', modelLabel: 'Haiku 5.5', settings: { idleCompaction: false }, cards: [known('claude-haiku-5-5')] });
   await start(control);
   await turn(control, { ctx: 650000 });
   await fireAt(control, T0 + 54 * M);
@@ -373,7 +374,7 @@ test('FF the ceiling: exceededAt of the model\'s card lowers the window (650k id
   assert.equal(big.f.forks.length, 0);
   assert.ok(stops(big).includes('near-limit'));
   // exceededAt above the context plus the headroom changes nothing
-  const high = setup({ model: 'claude-haiku-5-5', modelLabel: 'Haiku 5.5', cards: [known('claude-haiku-5-5', { exceededAt: 900000 })] });
+  const high = setup({ model: 'claude-haiku-5-5', modelLabel: 'Haiku 5.5', settings: { idleCompaction: false }, cards: [known('claude-haiku-5-5', { exceededAt: 900000 })] });
   await start(high);
   await turn(high, { ctx: 650000 });
   await fireAt(high, T0 + 54 * M);

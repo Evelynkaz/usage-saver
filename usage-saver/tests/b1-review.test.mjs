@@ -1,4 +1,4 @@
-// B1 review fixes F1-F12 (the build notes "B1 review fixes"): one test or more per finding.
+// B1 review fixes F1-F12 (B1 review fixes): one test or more per finding.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

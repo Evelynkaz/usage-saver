@@ -1,4 +1,4 @@
-// B4 review fixes F1-F10 (the build notes "B4 review fixes"): one test or more per finding.
+// B4 review fixes F1-F10 (B4 review fixes): one test or more per finding.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

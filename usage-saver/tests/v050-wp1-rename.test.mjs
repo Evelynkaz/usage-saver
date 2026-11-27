@@ -30,8 +30,8 @@ test('the six command constants use the new name', () => {
 
 test('the five texts hold "the usage-saver plugin"; the three renamed file texts and the compaction text carry the new pins', () => {
   const pins = {
-    'config/rules/lite.txt': 'd600432beaf5f3428ae7aa928c7f1dbd1201d6c229dfa61da367f831816ed870',
-    'config/rules/full.txt': '5cd1f39cddcd4e0041d629b6c2a5658100f0836cbde7f1f8b3f0c5b0975cdfd2',
+    'config/rules/lite.txt': '76fe089b1d1a850b6ffc1186a300e43317cbf955891250d81c0b253dcb82d487',
+    'config/rules/full.txt': '8ed416e32c29ac2bc2dd5bbc4ddfbfb851457b85912bcc2b57ac14de0f1d43bf',
     'config/rules/add-on-header.txt': '2bd16fedebf8b0a6d0e796bb59b6b6bfc1e0d139cd26348f338058db3fed9894',
     'config/compact/instructions.txt': '0b747ca1aa37bd4e8dec8186117debee6bf32b22a05924bfc0961cc201d7c8c8',
   };

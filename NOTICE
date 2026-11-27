@@ -6,9 +6,18 @@ ponytail fork. The C1 rule block (lib/core.mjs, buildRuleBlock) adapts ideas and
 wording from the projects below, rewritten for this plugin's rule text.
 
 ----------------------------------------------------------------------------------------------
-ponytail (https://github.com/DietrichGebert/ponytail), commit 96608e0, v5.3.3
-Used: the "Never cut:" floor idea and its wording pattern, rules injected at SubagentStart and
-scoped by agent_type, injected once with no per-turn reminder.
+ponytail (https://github.com/DietrichGebert/ponytail), v5.3.3, read at commits 96608e0 and ebd8654
+Used, as ideas and short rule wording rewritten in our own words:
+- the "Never cut:" floor and its wording pattern; rules injected at SubagentStart and scoped by
+  agent type, once, with no per-turn reminder;
+- the code lines (config/rules/code-min.txt; knob rules.code), from the ruleset in
+  skills/ponytail/SKILL.md: build only what the task asks; use what the codebase has, then the
+  standard library or a platform feature, then an installed dependency, and add no dependency for
+  a few lines; name what was left out in one line.
+Not taken: the persona, the levels, the "one line" and "minimum code" steps, the test rule, the reply
+footer, the shortcut comment, the codebase map. The floor is wider than ponytail's: it names
+everyday bad input, after the independent benchmark reported in ponytail issue #236 (KuldeepB19).
+No ponytail file or code is reproduced; a few short phrases of its ruleset are shared.
 
 MIT License
 
@@ -48,3 +57,4 @@ Ponytail forks (ideas only, read through the GitHub API; nothing cloned, run or 
   evidence; check that an API or flag exists in the installed version before relying on it.
 - IgorCandido/ponytail, UnifiedOblivion/ponytail (MIT): a compact, invariant-tested injected
   rule text.
+- HermitOS/crewcut (MIT): the note of what was left out only when code was left out.

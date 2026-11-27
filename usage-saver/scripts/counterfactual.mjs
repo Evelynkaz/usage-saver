@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { priceFor } from '../lib/telemetry.mjs';
 
 export const ENGINE_MARGIN = 33000; // the engine compacts at window - 33k (lib/compact.mjs STUB.firingOffset)
-export const DEFAULT_WINDOW = 1000000; // Claude Code's window without the switch on the 1M models (the project notes)
+export const DEFAULT_WINDOW = 1000000; // Claude Code's window without the switch on the 1M models
 export const SUMMARY_AT = 400000;
 // The long-session replay (recheck-opus): a Mythos 5.2 summary request at 400k: 400k read plus
 // about 19k tokens of output at the model's price.

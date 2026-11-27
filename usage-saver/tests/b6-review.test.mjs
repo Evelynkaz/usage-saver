@@ -1,5 +1,5 @@
 // B6 review fixes F1-F11 (refs from .snapshots/b6; located by content). Each blocker (F1-F3) was also
-// mutation-checked: the fix reverted -> its test here fails (the build notes "B6 review fixes").
+// mutation-checked: the fix reverted -> its test here fails (B6 review fixes).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';

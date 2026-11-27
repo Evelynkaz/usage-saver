@@ -1,6 +1,6 @@
 // B8 review fixes F1-F13 (refs from .snapshots/b8; located by content in the live tree, after B7). The blocker
 // F1 was mutation-checked (each half reverted -> its test here fails), and so were the others where cheap
-// (the build notes "B8 review fixes").
+// (B8 review fixes).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

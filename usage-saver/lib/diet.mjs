@@ -1,11 +1,11 @@
 // Tool-pool diet (B6, PLAN K5): pure decisions for the mod's `tool.describe`, `tool.offer` and
 // `prompt.attachment` hooks, and the telemetry fields of one `prefix/diet` event. Imports nothing.
 //
-// Engine facts this rests on (Claude Code 2.1.330, probes in the build notes):
+// Engine facts this rests on (Claude Code 2.1.330, probes):
 // - `tool.describe` has no loop: it fires once per tool when the session first renders the tool's
 //   schema, and its placement (`isDeferred`) holds for every loop of the process (main, subagents,
-//   teammates). So deferral is a SESSION decision, taken from the main session's cell (rule 4: a
-//   headless main keeps its tools; D6: an interactive main defers). A deferred tool stays reachable:
+//   teammates). So deferral is a SESSION decision, taken from the main session's cell (a headless
+//   main defers as an interactive one does (0.5.0 WP7 A3); D6: an interactive main defers). A deferred tool stays reachable:
 //   its name is listed for ToolSearch, which loads its schema on demand.
 // - `tool.offer` is per loop (`agentId`) and removes a tool from that loop for its life; ToolSearch
 //   cannot find a removed tool. Removal is STRONG only (S5d), agents only, never the main session.
@@ -14,7 +14,7 @@
 
 // Engine tools the plugin moves behind ToolSearch when the session's placement is `defer`: large schemas
 // the engine keeps in front and that most turns never call (measured: Artifact 21.8k chars of description
-// alone; interactive main 47.0k -> 26.9k tokens with these deferred, the project notes).
+// alone; interactive main 47.0k -> 26.9k tokens with these deferred).
 // B6 review F9: AskUserQuestion is NOT deferred (a small schema; a question to the user
 // matters); Artifact stays deferred (its name stays in the deferred list, ToolSearch loads it); stats counts
 // the uses of both per session so the effect can be watched against a control.
@@ -80,9 +80,9 @@ export const MENTIONS = Object.freeze({
 // The note a names-only skill listing carries after its header.
 export const NAMES_NOTE = "(Names only: a skill's description and instructions load when it is invoked by name with the Skill tool.)";
 
-// Accounting constants (lib/accounting.mjs, lever `diet`), measured on Claude Code 2.1.330 (the build notes):
+// Accounting constants (lib/accounting.mjs, lever `diet`), measured on Claude Code 2.1.330:
 // the global shared prefix a main session reads from the cache on its first request when its tool block is
-// the engine's own (headless 12,067 measured again in B6; interactive 28,420 from the project notes, 24,800 in
+// the engine's own (headless 12,067 measured again in B6; interactive 28,420, 24,800 in
 // the B6 control); description chars of a deferred or removed tool per prefix token saved (its schema rides
 // along: Artifact 21.8k chars ~ 14.4k tokens in a teammate, Agent 3.2k ~ 2.0k, the six main tools 52.3k ~
 // 17.7k; 2.3 over all three, so one loop's estimate can be off by half); chars of a skill listing per token

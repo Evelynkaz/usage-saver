@@ -1,4 +1,4 @@
-// b2-review: one test (or more) per finding of the B2 review (the build notes "B2 review fixes"), on the live tree.
+// b2-review: one test (or more) per finding of the B2 review (B2 review fixes), on the live tree.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -13,12 +13,16 @@ import { ROOT, DEFAULTS, tmpDir, rm, write, readEvents, bigMarkdown, timed, with
 import { fake, capture, runStart, modLines } from './mod-fake.mjs';
 
 const { pieces } = rules.parsePieces(io.loadRuleTexts({ root: ROOT }).texts);
-const LITE = [...pieces.lite, pieces.savedOutput[0]].join('\n');
-const FULL_ALL = pieces.full.join('\n');
+// 0.5.0 WP7 W4: the three code lines (rules.code min) follow the level lines of every cell without a pack (STANDARD and
+// STRONG): LITE / FULL carry them, FULL0 is the full block alone (a cell with strong lines, whose scope line they replace).
+const CODE = pieces.codeMin;
+const LITE = [...pieces.lite, pieces.savedOutput[0], ...CODE].join('\n');
+const FULL0 = pieces.full.join('\n');
+const FULL_ALL = [FULL0, ...CODE].join('\n');
 // B3: Read shaping acts for every kind, so a full cell gets the outline line (FULL = FULL_ALL); without Read
 // shaping the line is left out (FULL_NO_OUTLINE).
 const FULL = FULL_ALL;
-const FULL_NO_OUTLINE = pieces.full.filter((l) => l !== pieces.outline[0]).join('\n');
+const FULL_NO_OUTLINE = [...pieces.full.filter((l) => l !== pieces.outline[0]), ...CODE].join('\n');
 const PACK = c.buildRuleBlock(DEFAULTS);
 // 0.4.0 item 9: a main session's text ends with the lead's role line.
 // 0.4.1 item 8: no lead role line on main any more.
@@ -152,7 +156,7 @@ test('F3: the main session effort is read only: --effort from the process comman
 test('F3: through the hook, STRONG reaches a Fable main session started with --effort xhigh (strong lines), and nothing in that path writes anything but its own state and log', () => {
   const strongCfg = { version: 2, profile: 'strong' };
   const out = h.runHook('session-start', { session_id: 'sess-1', cwd: base, hook_event_name: 'SessionStart', source: 'startup' }, h.makeContext({ env: { USAGE_SAVER_DATA_DIR: data, USAGE_SAVER_CONFIG: JSON.stringify(strongCfg), CLAUDE_PID: '4242', ...INTERACTIVE }, cfgDir: path.join(base, 'cfg'), home: base, now: () => now, io: procIo([...CLAUDE, '--model', 'claude-fable-5-2', '--effort', 'xhigh']) }));
-  assert.equal(textOf(out), [FULL, ...pieces.strong].join('\n'));
+  assert.equal(textOf(out), [FULL0, pieces.strong[0], ...CODE].join('\n'), '0.5.0 WP7 W4: the code lines replace the scope line');
   assert.deepEqual([last().level, last().cell.effort, last().effortSource, last().modelSource], ['strong', 'xhigh', 'cli --effort', 'cli --model']);
   const BAD = /^(model|effort|effortLevel|thinking|budget_tokens|maxThinkingTokens|updatedInput|env)$/;
   const walk = (o) => (o && typeof o === 'object' ? Object.entries(o).flatMap(([k, v]) => [k, ...walk(v)]) : []);

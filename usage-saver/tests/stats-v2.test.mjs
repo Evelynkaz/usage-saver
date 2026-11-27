@@ -63,7 +63,10 @@ test('levers: rules carried from where each text landed; spill kept-out tokens m
   near(by['a1/rules'].usdAdded, (442 * (f.cacheWrite5m + f.cacheRead * 4)) / 1e6, 'a1 rules');
   // B5 review F1: atm's third later request follows its compaction, which removed the text: the carry
   // stops there (one write, one read), not at the end of the list.
-  near(by['atm/rules'].usdAdded, (189 * (hk.cacheWrite5m + hk.cacheRead * 1)) / 1e6, 'atm rules');
+  // WP5 round 6a: each later request at the card of its own prompt. atm is on Haiku 5.5: the write (its first later
+  // request) is under 100,000 prompt tokens, the one read is above (the agent's context reaches 452,002): that read is
+  // at the long card's 0.05, not the base card's 0.01: 189 x (0.125 + 0.05) = 33.075 (was 189 x (0.125 + 0.01) = 25.515).
+  near(by['atm/rules'].usdAdded, (189 * (hk.cacheWrite5m + hk.longPrompt.cacheRead * 1)) / 1e6, 'atm rules');
   // spill: 22,400 chars kept out = 10,000 tokens, 4 later requests; read back whole (30,000 chars, carried
   // from s3: 3 later) and searched (200 chars, from s4: 2 later).
   const spill = by['a1/spill'];

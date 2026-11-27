@@ -35,7 +35,7 @@ test('FF priceFor(model, table, promptTokens): the long card for a prompt strict
   for (const bad of [null, NaN, Infinity, '120000', -1]) assert.deepEqual(five(t.priceFor(HAIKU, P, bad)), LOW, String(bad));
   assert.deepEqual(five(t.priceFor('claude-sonnet-5-5', P, 500000)), five(P['claude-sonnet-5-5']), 'a model with one card');
   assert.equal(t.priceFor('claude-sonnet-5-5', P, 500000).long, undefined);
-  // live measurement (R4H section 7): 99,108 low, 100,765 and 108,995 high
+  // live measurement: 99,108 low, 100,765 and 108,995 high
   assert.deepEqual([99108, 100765, 108995].map((n) => t.priceFor(HAIKU, P, n).input), [0.1, 0.5, 0.5]);
 });
 

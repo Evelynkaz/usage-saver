@@ -43,7 +43,8 @@ export function totalsOf(list, prices) {
       t.thinkRequests++;
     }
     t.maxCtx = Math.max(t.maxCtx, ctx(r));
-    const c = costOf(r, priceFor(r.model, prices));
+    // WP5 round 6a: each request at the card of its own prompt size (Haiku 5.5 is 5x above 100,000)
+    const c = costOf(r, priceFor(r.model, prices, ctx(r)));
     if (c === null) t.unpriced++;
     else t.usd += c;
   }
@@ -72,10 +73,20 @@ export function carry(list, ts, tokens, prices, cutFrom = 1) {
   const cut = all.findIndex((r, i) => i >= cutFrom && r.compact);
   const later = cut >= 0 ? all.slice(0, cut) : all;
   if (!later.length || !(tokens > 0)) return { usd: 0, later: later.length };
-  const p = priceFor(later[0].model, prices);
+  // WP5 round 6a: the write at the card of the first later request's prompt, each later read at the card of its own
+  const p = priceFor(later[0].model, prices, ctx(later[0]));
   if (!p) return { usd: null, later: later.length };
+  // (reads at the first card's rate are counted as `same x rate`, so a loop on one card gives today's figure to the bit)
+  let same = 0;
+  let other = 0;
+  for (let i = 1; i < later.length; i++) {
+    const q = priceFor(later[i].model, prices, ctx(later[i]));
+    if (!q) return { usd: null, later: later.length };
+    if (q.cacheRead === p.cacheRead) same++;
+    else other += q.cacheRead;
+  }
   const write = ttlBucket(list) === '1h' ? p.cacheWrite1h : p.cacheWrite5m;
-  return { usd: (tokens * (write + p.cacheRead * (later.length - 1))) / 1e6, later: later.length };
+  return { usd: (tokens * (write + p.cacheRead * same + other)) / 1e6, later: later.length };
 }
 
 // The agent facts used for grouping: cell (family, class, kind, effort), model and rule level.
@@ -102,7 +113,7 @@ export function agentFacts(a, list, models) {
 export function readBackTrip(x, prices) {
   const r = x && x.req;
   if (!r) return 0;
-  const p = priceFor(r.model, prices);
+  const p = priceFor(r.model, prices, ctx(r));
   if (!p) return 0;
   return (ctx(r) * p.cacheRead + (Number(r.out) || 0) * p.output) / 1e6;
 }
@@ -177,20 +188,37 @@ export function dietRow(ev, list, prices) {
   const deferred = ev.pool && Array.isArray(ev.pool.deferred) ? ev.pool.deferred : [];
   const row = { lever: 'diet', session: ev.session, agent: ev.agent || 'main', events: 1, tokensAdded: 0, usdAdded: 0, tokensKeptOut: S, usdSaved: 0, readBacks: 0, usdCounter: 0, roundTrips: 0 };
   if (!list.length) return row;
-  const p = priceFor(list[0].model, prices);
-  if (!p) return { ...row, usdSaved: null, usdCounter: null };
-  const w = ttlBucket(list) === '1h' ? p.cacheWrite1h : p.cacheWrite5m;
+  // WP5 round 6a: each request at the card of its own prompt size: the first request writes S at its write price,
+  // each later one reads it at its own read price, each compaction writes it again (w_i - r_i); a card missing for
+  // any request leaves the figure unpriced. Requests on the first card's rates are counted `same x rate` so a loop on
+  // one card gives today's figure to the bit.
+  const cards = list.map((x) => priceFor(x.model || list[0].model, prices, ctx(x)));
+  if (cards.some((c) => !c)) return { ...row, usdSaved: null, usdCounter: null };
+  const p = cards[0];
+  const bucket1h = ttlBucket(list) === '1h';
+  const wOf = (c) => (bucket1h ? c.cacheWrite1h : c.cacheWrite5m);
+  const w = wOf(p);
   const r = p.cacheRead;
-  const n = list.length;
-  const compactions = list.filter((x, i) => i >= 1 && x.compact).length;
+  let same = 0;
+  let other = 0;
+  let compSame = 0;
+  let compOther = 0;
+  for (let i = 1; i < list.length; i++) {
+    const c = cards[i];
+    if (c.cacheRead === r) same++;
+    else other += c.cacheRead;
+    if (!list[i].compact) continue;
+    if (c.cacheRead === r && wOf(c) === w) compSame++;
+    else compOther += wOf(c) - c.cacheRead;
+  }
   let saved;
   let counter = 0;
   if (ev.loop === 'main' && Number(ev.sharedPrefixBase) > 0 && deferred.length) {
     const crBase = Number(ev.sharedPrefixBase);
     const crA = Number(list[0].cr) || 0;
     counter += ((crA - crBase) * r + (crBase - S - crA) * w) / 1e6;
-    saved = (S * r * (n - 1) + compactions * S * (w - r)) / 1e6;
-  } else saved = (S * (w + r * (n - 1)) + compactions * S * (w - r)) / 1e6;
+    saved = (S * r * same + S * other + compSame * S * (w - r) + S * compOther) / 1e6;
+  } else saved = (S * (w + r * same + other) + compSame * S * (w - r) + S * compOther) / 1e6;
   // ToolSearch round trips for the tools the plugin deferred.
   const counted = new Set();
   for (const tool of deferred) {
@@ -200,7 +228,7 @@ export function dietRow(ev, list, prices) {
       if (!(list[j].uses || []).some((u) => u.tool === 'ToolSearch')) continue;
       if (!counted.has(j)) {
         counted.add(j);
-        counter += (ctx(list[j]) * r + TOOLSEARCH_OUTPUT_TOKENS * p.output) / 1e6;
+        counter += (ctx(list[j]) * cards[j].cacheRead + TOOLSEARCH_OUTPUT_TOKENS * cards[j].output) / 1e6;
       }
       break;
     }
@@ -411,7 +439,9 @@ export function lapses(list, prices) {
     const gap = (r.ts || 0) - (prev.ts || 0);
     const pctx = ctx(prev);
     if (!(pctx > 0) || gap <= ttlMs + TTL_SLACK_MS || (r.cr || 0) >= 0.5 * pctx) continue;
-    const p = priceFor(r.model, prices);
+    // WP5 round 6a: the re-write at the card of the request's own prompt; the successor at the card of its 80k handoff
+    const p = priceFor(r.model, prices, ctx(r));
+    const sp = priceFor(r.model, prices, SUCCESSOR_TOKENS);
     const write = p ? (ttl === '1h' ? p.cacheWrite1h : p.cacheWrite5m) : null;
     out.push({
       ts: r.ts,
@@ -420,7 +450,7 @@ export function lapses(list, prices) {
       wake: prev.stop === 'end_turn',
       rewritten: r.cw || 0,
       usd: p ? ((r.cw || 0) * (write - p.cacheRead)) / 1e6 : null,
-      successorUsd: p ? (SUCCESSOR_TOKENS * p.cacheWrite1h) / 1e6 : null,
+      successorUsd: sp ? (SUCCESSOR_TOKENS * sp.cacheWrite1h) / 1e6 : null,
     });
   }
   return out;
@@ -435,8 +465,8 @@ export function ttlReplay(list, prices) {
   let prevCtx = 0;
   let prevTs = null;
   for (const r of list) {
-    const p = priceFor(r.model, prices);
     const c = ctx(r);
+    const p = priceFor(r.model, prices, c);
     if (!p) {
       out.unpriced++;
     } else {
@@ -607,7 +637,7 @@ export function compactionBlock({ requests, events, prices }) {
         stubsSeen++;
       } else if (Number(r.compact.durationMs) > NATIVE_DURATION_MS || r.compact.precomputed === true || r.compact.summaryRow === true || logged.has(r.session || '-')) type = 'native';
       else type = 'unknown';
-      const p = priceFor(r.model, prices);
+      const p = priceFor(r.model, prices, ctx(r));
       const cw = Number(r.cw) || 0;
       const cw5 = Number(r.cw5) || 0;
       const cw1 = Number(r.cw1) || 0;
@@ -659,7 +689,7 @@ export function buildModel({ requests, agents, events, spawns, prices, models, s
   });
   const leverNetOf = (rows) => {
     const t = sumLevers(rows, () => ({}))[0];
-    return t ? t.usdNet : 0;
+    return t ? (t.unpriced > 0 && t.unpriced === t.events ? null : t.usdNet) : 0;
   };
   const totals = totalsOf(requests, prices);
   const aggregate = (keyFn) =>

@@ -1,4 +1,4 @@
-// 0.4.3 (the probe runs of this project, lane vp-my-life): the successor prompt's handoff line, and a handoff file named in
+// 0.4.3 (the probe runs of this project): the successor prompt's handoff line, and a handoff file named in
 // a spawn prompt before it exists ("named in the spawn prompt, not written yet" in the ledger rows and
 // /usage-saver:agents until the file is there; refuse-once with-handoff refuses only once it exists).
 import { test } from 'node:test';

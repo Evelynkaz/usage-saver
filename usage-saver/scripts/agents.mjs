@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import * as core from '../lib/core.mjs';
 import * as io from '../lib/node-io.mjs';
 import * as ledger from '../lib/ledger.mjs';
-import { splitArgs } from './profile.mjs';
+import { splitArgs, cardConfig } from './profile.mjs';
 
 export const USAGE = `usage: node agents.mjs [--session <id>] [--data <dir>] [--json]
        node agents.mjs handoff <agent> [--session <id>] [--data <dir>]
@@ -147,7 +147,9 @@ export function report(args, env = process.env, now = Date.now(), cwd = process.
   }
   let prices = null;
   try {
-    prices = io.loadConfig({ dataDir: dirs[0], env }).config.stats.pricesPerMTok;
+    // WP5 round 6a: the effective table (the user's entries and the data folder's validated cards over the shipped one)
+    const lc = io.loadConfig({ dataDir: dirs[0], env });
+    prices = cardConfig(lc.config, lc.explicit, dirs[0]).stats.pricesPerMTok;
   } catch (e) {
     prices = null;
   }

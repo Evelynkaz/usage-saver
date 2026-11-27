@@ -25,11 +25,13 @@ import * as policy from '../lib/policy.mjs';
 import * as lifecycle from '../lib/lifecycle.mjs';
 import * as compat from '../lib/compat.mjs';
 import * as compact from '../lib/compact.mjs';
+import * as rulesLib from '../lib/rules.mjs';
 import * as ka from '../lib/keepalive.mjs';
 import { priceFor } from '../lib/telemetry.mjs';
 import * as io from '../lib/node-io.mjs';
 import { HANDLERS } from '../lib/handlers.mjs';
 import { runSelfTest } from '../lib/selftest.mjs';
+import * as modelcard from '../lib/modelcard.mjs';
 import { splitArgs, pickDataDir, switchesView, cardConfig } from './profile.mjs';
 
 export const USAGE = `usage: node doctor.mjs [--data <dir>] [--plugin-data <dir>] [--current-session <id>] [--engine-version <v>] [--json] [--live] [--deep] [reset <component ...> | reset --all [--all-versions]]
@@ -610,8 +612,66 @@ export function seenModels(dataDir, nowMs = Date.now(), withinMs = 7 * DAY, budg
 // (true / false; null: stubs are not opted in anywhere, nothing to say); `opts.stubRules`: the ids of the policy.json
 // rules that set compaction.onAuto stub for a model list. A model in the gate that the policy does not ask the stub
 // for (an id added to stubModelsExtra but missing from the overlay's stub-auto list) is named with that step.
+// The valid model cards of a data folder (bounded reads; a corrupt or oversized file is skipped; never throws).
+export const cardsOf = (dir) => {
+  try {
+    return modelcard.scriptCards(dir, { readText: (f) => io.readTextBounded(f, 4 * modelcard.MAX_CARD_BYTES), listDir });
+  } catch (e) {
+    return [];
+  }
+};
+
+// WP5 round 6a: `cfg` is the EFFECTIVE config (the shipped tables with the user's entries and the data folder's validated
+// cards: `withCards`), `opts.cards` the valid card files of the data folder (`scriptCards`), `opts.explicit` the user's own
+// entries. A card's key joins the keys seen; its line says class and where it came from, price source and status, what
+// Claude Code knows of the model, the observed window, firing point and offset, the stub verdict per version, the ids it
+// was answered as. `warn`: a seed miss (the shipped price does not predict Claude Code's figure), a contested card, a
+// learned class that differs from the seed's. A key with no card gets the texts it always got.
+const cardLineOf = (card, cfg, opts, now) => {
+  const cctx = { now, ccVersion: null };
+  const f = modelcard.cardFacts(card, cctx);
+  const info = policy.modelInfo(card.key, cfg && cfg.models);
+  const src = modelcard.priceSourceOf(cfg, opts.explicit || {}, card.key);
+  const head = modelcard.describeCard(card, cctx);
+  // describeCard names the class and the inferred columns of a validated card itself: each is printed once.
+  const classed = head.startsWith(`${card.key}: class ${info.class} (`);
+  const bits = [head, ...(classed ? [] : [`class ${info.class} (${info.classSource})`]), `price ${src}`];
+  if (f.offset !== null) bits.push(`offset ${f.offset}`);
+  if (f.ccKnows.window === false) bits.push('Claude Code does not know this model (unknown-model)');
+  if (f.ccKnows.label === false) bits.push('Claude Code has no label for it');
+  if (f.ccKnows.price === false) bits.push("Claude Code priced it at another model's rates (hasUnknownPrice)");
+  if (f.ccKnows.price === true) bits.push('Claude Code priced it');
+  const inferred = card.card && Array.isArray(card.card.inferred) && card.card.inferred.length ? card.card.inferred.join(' ') : '';
+  if (inferred && !head.includes(' inferred')) bits.push(`${inferred} inferred`);
+  const stubs = Object.entries(f.stub).filter(([, e]) => e && typeof e.verdict === 'string').map(([v, e]) => `stub ${core.clip(v, 20)} ${core.clip(e.verdict, 12)}`);
+  if (stubs.length) bits.push(stubs.join(', '));
+  const ans = (Array.isArray(card.answeredAs) ? card.answeredAs : []).filter((x) => typeof x === 'string').map((x) => core.clip(x, 80));
+  if (ans.length) bits.push(`answered as ${ans.join(', ')}: Claude Code priced ${card.key}; the bill may differ`);
+  return bits.join('; ');
+};
+const cardWarnsOf = (card, cfg, now) => {
+  const out = [];
+  const cctx = { now, ccVersion: null };
+  const st = modelcard.effective(card, cctx);
+  if (st === 'contested') out.push(`${card.key}: the learned card is contested (its figures stopped agreeing with Claude Code's; not used until two clean intervals re-learn it)`);
+  const table = cfg && cfg.stats ? cfg.stats.pricesPerMTok : null;
+  const seeded = table && typeof table === 'object' ? priceFor(card.key, table) : null;
+  const seedEntry = seeded && seeded.source === 'learned' ? seeded.seed || null : seeded;
+  const hasSeedOk = card.seedOk && typeof card.seedOk === 'object' && Object.keys(card.seedOk).length > 0;
+  // one pending interval can be noise before the learner has decided anything: a fitted card or two intervals are needed
+  const spoke = !!card.card || (Array.isArray(card.pending) && card.pending.length >= 2);
+  if (seedEntry && !hasSeedOk && spoke) out.push(`${card.key}: seed miss (the shipped price does not predict Claude Code's own figure; a learned card is kept beside it)`);
+  const info = policy.modelInfo(card.key, cfg && cfg.models);
+  const entry = cfg && cfg.models && cfg.models[card.key];
+  if (info.classSource === 'learned' && entry && entry.seed && typeof entry.seed.class === 'string' && entry.seed.class !== info.class) out.push(`${card.key}: the learned class ${info.class} differs from the seed's class ${entry.seed.class}`);
+  return out;
+};
+
 export function modelsRow(seen, cfg, opts = {}) {
-  if (!(seen instanceof Map) || seen.size === 0) return null;
+  const cards = (Array.isArray(opts.cards) ? opts.cards : []).filter((c) => c && typeof c.key === 'string' && typeof c.v === 'number');
+  const now = typeof opts.now === 'number' ? opts.now : Date.now();
+  if (!(seen instanceof Map)) seen = new Map();
+  if (seen.size === 0 && cards.length === 0) return null;
   const extra = core.stubModelsExtra(cfg);
   const prices = cfg && cfg.stats ? cfg.stats.pricesPerMTok : null;
   const ids = [...seen.keys()].sort();
@@ -620,21 +680,32 @@ export function modelsRow(seen, cfg, opts = {}) {
   const noStub = ids.filter((id) => !inGate(id));
   const asked = typeof opts.stubAsked === 'function' ? opts.stubAsked : () => null;
   const notAsked = ids.filter((id) => inGate(id) && asked(id) === false);
-  const noPrice = ids.filter((id) => !priceFor(id, prices));
+  const cardKeys = new Set(cards.map((c) => c.key));
+  const unpriced = ids.filter((id) => !priceFor(id, prices));
+  const noPrice = unpriced.filter((id) => !cardKeys.has(id));
+  const cardUnpriced = cards.filter((c) => !priceFor(c.key, prices)).map((c) => c.key);
   const rules = Array.isArray(opts.stubRules) ? opts.stubRules.filter((x) => typeof x === 'string') : [];
-  if (!noStub.length && !noPrice.length && !notAsked.length) return { level: 'ok', check: 'models seen', detail: `${ids.map(label).join(', ')}: every one is in the stub gate${extra.length ? ` (compaction.stubModelsExtra: ${extra.join(', ')})` : ''}${opts.stubRules ? ', asked for by the policy where stubs are on,' : ''} and in the price table` };
+  const cardLines = [...cards].sort((a, b) => (a.key < b.key ? -1 : 1)).map((c) => cardLineOf(c, cfg, opts, now));
+  const warns = cards.flatMap((c) => cardWarnsOf(c, cfg, now));
+  const cardPart = cardLines.length ? `model cards: ${cardLines.join(' | ')}` : '';
+  if (!noStub.length && !noPrice.length && !notAsked.length && !cardUnpriced.length) {
+    const lead = ids.length ? `${ids.map(label).join(', ')}: every one is in the stub gate${extra.length ? ` (compaction.stubModelsExtra: ${extra.join(', ')})` : ''}${opts.stubRules ? ', asked for by the policy where stubs are on,' : ''} and in the price table` : 'no model seen in the recent sessions';
+    return { level: warns.length ? 'warn' : 'ok', check: 'models seen', detail: `${lead}${cardPart ? `. ${cardPart}` : ''}${warns.length ? `. ${warns.join('; ')}` : ''}` };
+  }
   const parts = [];
+  if (cardPart) parts.push(cardPart);
+  if (warns.length) parts.push(warns.join('; '));
   if (noStub.length) parts.push(`outside the stub gate: ${noStub.map(label).join(', ')}: these models get normal compaction (the native summary; no stub answer, cold cut or re-stub)`);
   if (notAsked.length) parts.push(`in the stub gate but the policy does not ask for the stub on them: ${notAsked.map(label).join(', ')}: their main session cell resolves compaction.onAuto to native${rules.length ? ` (policy.json rule${rules.length === 1 ? '' : 's'} ${rules.join(', ')} list${rules.length === 1 ? 's' : ''} other models)` : ''}`);
   if (noPrice.length) parts.push(`without a price: ${noPrice.map(label).join(', ')}: no keep-alive (price-unknown) and left out of the dollar figures of stats`);
   return {
-    level: 'note',
+    level: warns.length ? 'warn' : 'note',
     check: 'models seen',
     detail: `in the recent sessions of this data folder: ${parts.join('; ')}. Report only: nothing was changed`,
     fix: [
       noStub.length ? `stub gate: only after a short probe on that model, add its id to config.json compaction.stubModelsExtra (the compaction-stub check still guards it)` : null,
       notAsked.length ? `policy: add ${notAsked.join(', ')} to the "when"."model" list of ${rules.length ? `policy.json rule${rules.length === 1 ? '' : 's'} ${rules.join(', ')} (and cold-cut-main for the cold cut)` : 'the policy.json rule that sets compaction.onAuto stub'}, or /usage-saver:profile set-cell --model <id> compaction.onAuto=stub` : null,
-      noPrice.length ? `prices: /usage-saver:profile set stats.pricesPerMTok.<model> '{"input":..,"output":..,"cacheWrite5m":..,"cacheWrite1h":..,"cacheRead":..}' (USD per million tokens; one entry, the rest of the table stays)` : null,
+      noPrice.length || cardUnpriced.length ? `prices: /usage-saver:profile set stats.pricesPerMTok.<model> '{"input":..,"output":..,"cacheWrite5m":..,"cacheWrite1h":..,"cacheRead":..}' (USD per million tokens; one entry, the rest of the table stays)` : null,
     ].filter(Boolean).join('; '),
   };
 }
@@ -772,6 +843,21 @@ export function diagnose({ args = parseArgs([]), env = process.env, nowMs = Date
   }
   const safe = core.safeMode(cfg);
   add('ok', 'profile', `${cfg.disabled ? 'DISABLED (fully inert)' : cfg.profile}${r.explicit.profile ? ` (from ${r.explicit.profile})` : ''}; safe mode ${safe ? 'ON: class B components off' : 'off'}`);
+  // 0.5.0 WP7 W4: the code lines (rules.code) of the base cell, and whether the user's own text replaces them.
+  {
+    let value = null;
+    try {
+      const res = policy.resolveCell({ cell: policy.makeCell({}, cfgCards), cfg, defaults: r.defaults, explicit: r.explicit, shipped: pol.shipped, overlay: pol.overlay });
+      value = res.knobs['rules.code'] ? res.knobs['rules.code'].value : null;
+    } catch (e) {
+      value = null;
+    }
+    const facts = rulesLib.CODE_FACTS[value];
+    if (!core.leversOn(cfg)) add('ok', 'code lines', `not acting (${cfg.disabled ? 'disabled' : 'profile off'})`);
+    else if (cfg.rules && (cfg.rules.textFile || cfg.rules.text)) add(facts ? 'note' : 'ok', 'code lines', 'rules.code has no effect: rules.textFile / rules.text replaces the built-in block', facts ? 'to use the code lines, unset your own text: /usage-saver:profile unset rules.text   (and rules.textFile)' : null);
+    else if (facts) add('ok', 'code lines', `${value} (${facts.lines} lines, ${facts.chars} chars, about ${facts.tokens} tokens), sent with the rules text to main sessions and to agents that write code. They never trim input handling, error handling, security checks, accessibility, tests or anything the task asks for. Off: /usage-saver:profile set rules.code off`);
+    else add('ok', 'code lines', 'off. Three notes that ask for no unrequested code and for what exists before new code; not sent. On: /usage-saver:profile set rules.code min');
+  }
   // B7: the compaction instructions (the shipped text, the project keep-file of this folder) and the stub
   // answer's opt-in (an explicit compaction.onAuto, or a policy rule that sets it).
   const stubOptIn = (r.explicit && r.explicit['compaction.onAuto'] && cfg.compaction && cfg.compaction.onAuto === 'stub') || [...((pol.overlay && pol.overlay.rules) || []), ...(policy.PROFILE_LAYERS[cfg.profile] || []).flatMap((n) => ((pol.shipped && pol.shipped[n] && pol.shipped[n].rules) || []))].some((rule) => rule && rule.set && rule.set['compaction.onAuto'] === 'stub');
@@ -1036,7 +1122,7 @@ export function diagnose({ args = parseArgs([]), env = process.env, nowMs = Date
         return null;
       }
     };
-    const mr = modelsRow(seenModels(dataDir, nowMs), cfg, { stubAsked, stubRules: stubOptIn ? stubRules : null });
+    const mr = modelsRow(seenModels(dataDir, nowMs), cfgCards, { stubAsked, stubRules: stubOptIn ? stubRules : null, cards: dataDir ? cardsOf(dataDir) : [], explicit: r.explicit, now: nowMs });
     if (mr) add(mr.level, mr.check, mr.detail, mr.fix);
   } catch (e) {
     // a report row only
@@ -1194,7 +1280,7 @@ export function reset({ dataDir, version, session, targets, all, allVersions }) 
 export const DEEP_COMMAND = `cd "${ROOT}" && node --test tests/*.test.mjs`;
 
 export const LIVE = [
-  `# Smoke set for the release checklist (PLAN §9 R7), Haiku, run by hand; each ≈ $0.003-0.02. Data folder and workspace of your choice.`,
+  `# Smoke set for the release checklist, Haiku, run by hand; each ≈ $0.003-0.02. Data folder and workspace of your choice.`,
   `claude -p 'Run: seq 1 14000. Then grep the saved output for ^7777$. Reply DONE.' --model claude-haiku-5-5 --plugin-dir ${ROOT} --allowedTools "Bash(seq:*)" Grep Read   # rules, spill, telemetry (≈ $0.005)`,
   `claude -p 'Read GUIDE.md (a Markdown file over 24k chars) and quote the heading of section 17.' --model claude-haiku-5-5 --plugin-dir ${ROOT} --allowedTools Read   # Read shaping head + outline (≈ $0.005)`,
   `claude -p 'Call the Agent tool once (general-purpose, model haiku, prompt "Reply PONG"). Reply DONE.' --model claude-haiku-5-5 --plugin-dir ${ROOT} --allowedTools Agent   # subagent rules, names-only listing (≈ $0.007)`,

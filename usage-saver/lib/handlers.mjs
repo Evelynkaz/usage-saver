@@ -479,7 +479,7 @@ export function onSessionStart(input, ctx) {
 // ---------------------------------------------------------------- mod heartbeat check (K11, PLAN M0.2)
 
 // An async SessionStart hook: is the mod of this Claude Code process alive? The mod's session.start runs
-// only after every synchronous SessionStart hook has returned (probe, the build notes), so only a
+// only after every synchronous SessionStart hook has returned (probe), so only a
 // hook that runs in the background can see this session's heartbeat. A mod that breaks an authoring rule
 // does not load and says nothing (R2-14); then only the command hooks run, and this says so once.
 // Looks for <data>/state/<session>/mod.json and <data>/state/mod-pid-<CLAUDE_PID>.json, written by the mod
@@ -813,6 +813,7 @@ function builtinText(ctx, input, cfg, res, fixed) {
   if (c.pack !== 'none' && (c.lines.strong.length || c.lines.longAgent.length || c.lines.roles.length)) used.push('addOnHeader');
   if (c.lines.strong.includes('tools') || c.lines.strong.includes('scope')) used.push('strong');
   if (c.lines.strong.includes('tools-middle')) used.push('toolsMiddle');
+  if (c.lines.code) used.push('codeMin');
   if (c.lines.longAgent.length) used.push('longAgent');
   if (c.lines.roles.length) used.push('roles');
   const pinned = used.every((n) => rp.sha256[n] === rules.PINNED_SHA256[n]);
@@ -964,7 +965,7 @@ function sendRules(input, ctx, cfg, channel) {
   // B2 review F4: a re-send after a compaction keeps the knobs the loop started with (its once marker), so
   // one session never switches level (e.g. a model the compaction's input names differently).
   const fixed = compactStart && once && String(once.source || '').startsWith('builtin') && (once.level || once.pack)
-    ? { level: once.level || undefined, strongLines: (once.lines && once.lines.strong) || [], longAgentLines: (once.lines && once.lines.longAgent) || [], pack: once.pack || 'none', roleLines: (once.lines && once.lines.roles) || [] }
+    ? { level: once.level || undefined, strongLines: (once.lines && once.lines.strong) || [], longAgentLines: (once.lines && once.lines.longAgent) || [], pack: once.pack || 'none', roleLines: (once.lines && once.lines.roles) || [], code: (once.lines && once.lines.code) || 'off' }
     : null;
   let t;
   try {

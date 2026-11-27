@@ -1,5 +1,5 @@
 // B3 review fixes F1-F16 (after B6). Each test names its finding; the blockers were
-// mutation-checked (the build notes "B3 review fixes").
+// mutation-checked (B3 review fixes).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

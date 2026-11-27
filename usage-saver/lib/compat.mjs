@@ -18,7 +18,7 @@
 import { shortId, joinPath, parseJsonText } from './core.mjs';
 
 export const COMPAT_SCHEMA = 1;
-// The binary every step of this build was smoked on (the build notes); the pinned copy stays the reference.
+// The binary every step of this build was smoked on; the pinned copy stays the reference.
 export const REFERENCE_VERSION = '2.1.330';
 
 // Every component the plugin runs, its failure class (R1), where it runs, and what it relies on in Claude
@@ -193,7 +193,7 @@ export const COMPONENTS = Object.freeze({
     class: 'B',
     layer: 'mod',
     needsMod: true,
-    what: "keep-alive: one tool-less fork of an idle interactive main loop (and, in STANDARD, of a subagent the lead resumed before; its tool calls refused) shortly before its cache would lapse, so the API reads the context and renews it; never in claude -p, never a teammate",
+    what: "keep-alive: one fork (its tool calls refused) of an idle interactive main loop (and, in STANDARD, of a subagent the lead resumed before) shortly before its cache would lapse, so the API reads the context and renews it; never in claude -p, never a teammate",
     mechanisms: ['$.model.fork({ prompt }) from a $.clock.after timer (main: the main thread\'s last request again, same model, effort and thinking)', "$.agent.spawn({ subagentType: 'fork', parentAgentId }) + agent.report { consumed } (subagents)", 'turn.start / turn.complete / prompt.submit / prompt.edit / prompt.change (idle, the person back)', '$.session.usage().rateLimits and session.measure (usage stop)'],
     canary: "a ping that read at least 90% of the loop's context from the cache renewed it (pass); one that read under 10% paid a full write (fail: off); an effort other than the loop's own is an invariant failure",
     onFail: 'trip',
@@ -255,7 +255,7 @@ export const NO_PASS_CHECK = Object.freeze(['switches', 'skill-listing', 'spawn-
 export const KNOWN = Object.freeze({
   '2.1.330': {
     components: ['rules', 'spill', 'read', 'switches', 'window', 'telemetry', 'tool-defer', 'tool-remove', 'skill-listing', 'spawn-guard', 'read-fallback'],
-    evidence: 'reference binary: every B0-B6 smoke and probe of this build ran on it (the build notes)',
+    evidence: 'reference binary: every B0-B6 smoke and probe of this build ran on it',
     facts: {
       modEvents: 59,
       toolOfferFor: false,

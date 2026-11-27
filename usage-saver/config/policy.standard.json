@@ -8,6 +8,7 @@
       "when": {},
       "set": {
         "rules.level": "lite",
+        "rules.code": "min",
         "compaction.onAuto": "native",
         "compaction.instructions": true,
         "prefix.toolDiet": "defer",
@@ -26,7 +27,7 @@
         "rotate.noteAtContext": null
       },
       "grade": "D+P",
-      "basis": "0.5.0: the compaction window (433000, 333000 for r10) left STANDARD (STRONG and config/examples/keep-window.overlay.json set it); shaping: D 1-1.5% at measured re-fetch; background: P one fork per main turn + D 21% of interactive main (user decision: suggestions and away recap off in STANDARD); countdown: P; toolDiet: P teammate 34.4k -> 15.0k by deferral, all tools reachable (F-rt2-26)"
+      "basis": "0.5.0: the compaction window (433000, 333000 for r10) left STANDARD (STRONG and config/examples/keep-window.overlay.json set it); shaping: D 1-1.5% at measured re-fetch; background: P one fork per main turn + D 21% of interactive main (user decision: suggestions and away recap off in STANDARD); countdown: P; toolDiet: P teammate 34.4k -> 15.0k by deferral, all tools reachable (F-rt2-26); 0.5.0: -p defers the same tools (three tools -4,384 prompt tokens per request, Haiku 0.947 of STD, ToolSearch 0/18; four-tool arm 0 ToolSearch in 60 runs on four models)"
     },
     {
       "id": "v040-levers",
@@ -57,11 +58,18 @@
       "basis": "the whole v2 block measured 0.78 at equal quality on Mythos xhigh (a few pairs); Opus got 0.99, so other classes stay lite"
     },
     {
-      "id": "headless-main",
+      "id": "headless-lite",
       "when": { "kind": ["main-headless"] },
-      "set": { "prefix.toolDiet": "off" },
-      "grade": "P+DM",
-      "basis": "-p tool prefix is 4.9k (vs 20k interactive) and the diet loses the shared prefix: break-even about 40 requests. background.* is n/a here (no suggestion forks or away recap in -p) and stays inherited"
+      "set": { "rules.level": "lite" },
+      "grade": "B",
+      "basis": "measured in the project's own test runs on headless sessions: the short block cost about 0.94 of the long one with the same task results; interactive sessions were not decided, so they keep the level of their class"
+    },
+    {
+      "id": "code-lines-readers",
+      "when": { "agentType": "explore|Explore|plan|Plan|review|Review|verif|Verif|critic|Critic|research|Research|guide|Guide|search|Search" },
+      "set": { "rules.code": "off" },
+      "grade": "DM",
+      "basis": "agents that only read, plan or check write no code, so they get no code lines; the main session and agents that build keep them. The lines cost a little where no code is written and showed no harm on small coding tasks"
     },
     {
       "id": "teams-ttl",

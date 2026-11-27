@@ -29,7 +29,7 @@ test('show on a fresh data folder: profile standard, the 0.2.x components, every
   const r = run(['show']);
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /^usage-saver enabled; profile: standard \(from defaults\)$/m);
-  assert.match(r.out, /^policy: policy\.standard\.json \(25 rules\); per-cell overrides: none$/m);
+  assert.match(r.out, /^policy: policy\.standard\.json \(26 rules\); per-cell overrides: none$/m); // 0.5.0 WP7 A3: 25 -> 24 (headless-main out); W4: 24 -> 26 (headless-lite, code-lines-readers in)
   // B2 review F11: B2 and B4 act; rules.* reach the main session and agents.
   assert.match(r.out, /^ {2}background\.suggestions +off +standard:base +session; acting$/m);
   assert.match(r.out, /^ {2}rules\.level +\S+ +\S+ +agent and main session; acting$/m);
@@ -58,7 +58,7 @@ test('show keeps the "overrides config.json" note when USAGE_SAVER_SAFE=1 also a
 test('profile switches: strong, off (the plugin inert), standard, disable/enable; lean and effort are refused and write nothing', () => {
   assert.equal(run(['strong']).code, 0);
   assert.deepEqual([readCfg().profile, readCfg().version], ['strong', 2]);
-  assert.match(run(['show']).out, /policy: policy\.standard\.json \(25 rules\) \+ policy\.strong\.json \(19 rules\)/); // 0.5.0 WP3: 26 -> 25 and 17 -> 19 rules (window rule out, two window rules into STRONG); 0.4.6 fix 1 FF3: + rotate-off-r025-teammates-strong
+  assert.match(run(['show']).out, /policy: policy\.standard\.json \(26 rules\) \+ policy\.strong\.json \(20 rules\)/); // 0.5.0 WP7 W4: 24 -> 26 and 19 -> 20 (headless-lite and code-lines-readers; headless-full-r025); WP7 A3: 25 -> 24 (headless-main out); 0.5.0 WP3: 26 -> 25 and 17 -> 19 rules (window rule out, two window rules into STRONG); 0.4.6 fix 1 FF3: + rotate-off-r025-teammates-strong
   const before = fs.readFileSync(cfgFile(), 'utf8');
   for (const args of [['lean'], ['effort', 'lean'], ['effort', 'off'], ['effort', 'max'], ['governor']]) {
     const r = run(args);

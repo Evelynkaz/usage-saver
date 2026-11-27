@@ -84,6 +84,9 @@ export const KNOBS = {
   // 0.4.0 item 9: role lines (config/rules/roles.txt): the lead's shared-brief line (0.4.1 item 8: no shipped profile
   // sends it; kept valid for user overlays), the teammate's one-message line.
   'rules.roleLines': { type: 'list', values: ['lead-shared-brief', 'teammate-one-message'], scope: 'agent and main session', evaluated: 'agent start', step: '0.4.0' },
+  // 0.5.0 WP7 W4: the code lines (config/rules/code-min.txt): three notes that ask for no unrequested code and for what
+  // exists before new code; never sent to a pack cell. `safe` keeps it off.
+  'rules.code': { type: 'enum', values: ['off', 'min'], scope: 'agent and main session', evaluated: 'agent start, again once after its compaction', step: '0.5.0' },
   // (0.5.0: not set by STANDARD or safe; STRONG and the user's own rules may set it. null = left to Claude Code.)
   'window.tokens': { type: 'int', min: 100000, max: 1000000, nullOff: true, scope: 'session floor; agent', evaluated: 'session.start (floor = lowest any cell wants); each auto-compaction trigger', step: 'B4' },
   'compaction.instructions': { type: 'bool', scope: 'agent', evaluated: 'each compaction (PreCompact hook)', step: 'B7' },
@@ -168,6 +171,7 @@ export const CONSTRAINTS = [
 // (core.safeMode). Compaction instructions are class B in R1 (they change what a summary keeps), so off
 // here although PLAN A2's SAFE column lists them on (R1 is the definition the B8 brief names).
 export const SAFE_CONSTRAINTS = Object.freeze([
+  { knob: 'rules.code', value: 'off' },
   { knob: 'prefix.toolDiet', value: 'off' },
   { knob: 'prefix.skillListing', value: 'keep' },
   { knob: 'prefix.agentConnectors', value: 'keep' },
@@ -580,7 +584,7 @@ export function familyOf(model) {
 
 // Aliases (B2 review F4; 0.5.0 WP5 D1). On the first-party route Claude Code 2.1.330 and 2.1.332 resolve the four
 // family aliases to the newest model of the family (`opus` -> Opus 5.5, `sonnet` -> Sonnet 5.5, `haiku` -> Haiku 5.5,
-// `fable` -> Fable 5.2: research-050 R3 section 1e, measured on both versions); `best` is `opus`, `default` is the
+// `fable` -> Fable 5.2: measured on both versions); `best` is `opus`, `default` is the
 // plan's default model (Opus 5.5 on the plans that have it), `opusplan` runs Opus in plan mode and Sonnet otherwise,
 // and `<alias>[1m]` asks for the 1M window. There is no `mythos` alias. Other providers (Bedrock, Vertex, Foundry,
 // a gateway) map aliases to their own ids, and the user's `ANTHROPIC_DEFAULT_<FAMILY>_MODEL` maps them too (the

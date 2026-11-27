@@ -429,8 +429,8 @@ test('keep-alive forks in the accounting: the mod opens a fork window in the ids
 // ---------------------------------------------------------------- M6 (stub re-probes)
 
 test('M6: the cache check after a stub never fails a request that read the system prompt and tools (token-dense history: the 3-chars-per-token estimate of the readable prefix is far too large); a request that read essentially nothing still fails; half or more still passes', () => {
-  // Measured shape (Sonnet / Opus / Fable probes, 2.1.331): last prompt 79.6k, history from the first stub 139k chars
-  // of Python (~1.65 chars per token): estimate 79.6k - 46.3k = 33.3k, real readable prefix ~7.3k, read 7,330.
+  // Measured shape (Sonnet / Opus / Fable probes, 2.1.331): a long history from the first stub, of code
+  // of Python (~1.65 chars per token): the estimate was far above the real readable prefix (the system prompt and tools, 7,330 read).
   assert.equal(compactLib.cacheVerdict(7330, 33300), null, 'the probes: no verdict (was none before too)');
   // The same at 300k of code: estimate ~142k, read 7.3k (a whole cache): no longer a fail.
   assert.equal(compactLib.cacheVerdict(7330, 142000), null);

@@ -179,7 +179,7 @@ test('unit: per idle period at most keepalive.maxPings; a failed or partial ping
 
 test('unit: ping outcome, verdict, costs at list prices; settle outcomes (early, bridged, lapsed, ended) and the net; totals; state file round trip; the net guard', () => {
   const fable = ka.pingCosts({ ctx: 38181, model: 'claude-fable-5-2', ttl: '1h', outTokens: 4, prices: PRICES });
-  // a probe run: read 38,171 + 4 output tokens vs a 1h re-write of 38.2k: about 1.3%.
+  // a probe run: the ping reads the cache and writes 4 output tokens, about 1.3% of a 1h re-write.
   assert.ok(fable.share > 0.01 && fable.share < 0.02, String(fable.share));
   const haiku5m = ka.pingCosts({ ctx: 45000, model: 'claude-haiku-5-5', ttl: '5m', outTokens: 4, prices: PRICES });
   assert.ok(haiku5m.share < 0.1, `Haiku 5m with a measured 4-token ping passes the 10% gate (${haiku5m.share})`);

@@ -125,7 +125,7 @@ export function buildAudit(rep, prices) {
     });
   }
   if (prefix.main && prefix.main.median > 40000 && !dietSum.deferred.length) {
-    advice.push({ topic: 'prefix', text: 'the main session started with a large prefix and no tool deferral (headless sessions keep their tools by design; an interactive one defers in STANDARD)', data: `main first request ${num(prefix.main.median)} tokens` });
+    advice.push({ topic: 'prefix', text: 'the main session started with a large prefix and no tool deferral (no tool deferral in this session: tool search off, the safe profile or your own prefix.toolDiet)', data: `main first request ${num(prefix.main.median)} tokens` });
   }
   return { session: rep.sessionId, sessions: rep.sessions, source: rep.source, totals: rep.totals, prefix, diet: dietSum, window, windowSeen, switches, respected, ttlSeen, replay, lifecycle: { lapses: lp, above400kShare: above, compactions: lc.compactions ? { transcript: lc.compactions.transcript, byTrigger: lc.compactions.byTrigger } : null }, advice: ad, recommendations: advice, notes: rep.notes || [] };
 }
@@ -195,7 +195,10 @@ export async function main(argv = process.argv.slice(2), env = process.env, read
   let prices = null;
   try {
     const io = await import('../lib/node-io.mjs');
-    prices = io.loadConfig({ dataDir: rep.eventDirs[0], env }).config.stats.pricesPerMTok;
+    const lc = io.loadConfig({ dataDir: rep.eventDirs[0], env });
+    // WP5 round 6a: the effective table (the user's entries and the data folder's validated cards over the shipped one)
+    const mc = await import('../lib/modelcard.mjs');
+    prices = mc.withCards(lc.config, lc.explicit || {}, stats.cardsOf(rep.eventDirs[0]), { now: Date.now(), ccVersion: null }).stats.pricesPerMTok;
   } catch (e) {
     prices = null;
   }

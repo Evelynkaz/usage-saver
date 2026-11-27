@@ -218,7 +218,7 @@ test('profile CLI: switching writes config.json and show reports it; bad args ex
   assert.match(show.stdout, /config sources \(later wins\): defaults <- pack:hunter <- config.json/);
   assert.match(show.stdout, /targets of the hunter pack: type or name ~ \/\^hunter-finder\$\/ or model ~ \/mythos\//);
   // B2: the level text by cell; the pack's two v0.2.1 variants as before.
-  assert.match(show.stdout, /C1 rules: {3}on \(built-in by cell: level lite \/ full \/ strong \(config\/rules\/\), the hunter pack v2, 2425 chars; main session at SessionStart, agents at SubagentStart; once per agent, again after its compaction\)/);
+  assert.match(show.stdout, /C1 rules: {3}on \(built-in by cell: level lite \/ full \/ strong \(config\/rules\/\), the hunter pack v2, 2425 chars; main session at SessionStart, agents at SubagentStart; once per agent, again after its compaction; code lines: min \(3 lines, 485 chars\) in the base cell\)/);
   const bal = run('balanced');
   assert.equal(bal.status, 1);
   assert.match(bal.stderr, /effort profile "balanced": it was removed: on Claude Code 2\.1\.328/);

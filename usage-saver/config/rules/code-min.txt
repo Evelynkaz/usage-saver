@@ -1,0 +1,3 @@
+- Code written here covers the task and no more: unrequested features, options, abstractions and for-later code are left out and named in one line of the reply.
+- What exists comes before new code: this codebase's helpers, the standard library or a platform feature, an installed dependency; no new dependency for a few lines.
+- Nothing above trims input handling (bad, missing or empty values), error handling, security checks, accessibility, tests or anything else the task asks for.

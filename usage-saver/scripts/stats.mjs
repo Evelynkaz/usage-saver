@@ -20,6 +20,8 @@ import * as io from '../lib/node-io.mjs';
 import * as diet from '../lib/diet.mjs';
 import * as tel from '../lib/telemetry.mjs';
 import * as acc from '../lib/accounting.mjs';
+import * as modelcard from '../lib/modelcard.mjs';
+import { normalizeModelId } from '../lib/policy.mjs';
 import { splitArgs } from './profile.mjs';
 import * as cf from './counterfactual.mjs';
 
@@ -129,6 +131,62 @@ export async function forEachJsonl(file, fn) {
 }
 
 export const priceFor = tel.priceFor;
+
+// The valid model cards of a data folder (WP5 round 6a): `[]` for no folder, no file or any read failure; nothing of a
+// file's text goes anywhere (I7).
+export function cardsOf(dataDir) {
+  try {
+    const listDir = (d) => {
+      try {
+        return fs.readdirSync(d);
+      } catch (e) {
+        return null;
+      }
+    };
+    return modelcard.scriptCards(dataDir, { readText: (f) => io.readTextBounded(f, 4 * modelcard.MAX_CARD_BYTES), listDir });
+  } catch (e) {
+    return [];
+  }
+}
+
+// D13: models that have a fast mode (a request in it is priced at the standard card: not modelled). Report text only.
+export const FAST_MODE_MODELS = Object.freeze(['claude-fable-5-2', 'claude-mythos-5-2', 'claude-opus-5-5']);
+export const FAST_MODE_NOTE = 'fast-mode requests are priced at the standard card (fast mode is not modelled: Fable / Mythos 5.2 $16 / $80, Opus 5.5 $8 / $40 per MTok input / output)';
+
+// The requests no price covers, grouped by the model's key: [{ key, requests, ccDefault }], most requests first. A key
+// whose card says Claude Code priced it at another model's rates (`cc-default`) is named apart: that price is never used.
+export function unpricedKeys(requests, prices, cards) {
+  const by = new Map();
+  for (const r of requests) {
+    if (tel.priceFor(r.model, prices, acc.ctx(r)) !== null) continue;
+    const key = typeof r.model === 'string' && r.model !== '' ? core.clip(normalizeModelId(r.model) || r.model, 80) : '(no model id)';
+    by.set(key, (by.get(key) || 0) + 1);
+  }
+  const ccd = new Set((cards || []).filter((c) => modelcard.effective(c, { now: Date.now(), ccVersion: null }) === 'cc-default').map((c) => c.key));
+  return [...by.entries()].map(([key, n]) => ({ key, requests: n, ccDefault: ccd.has(key) })).sort((a, b) => b.requests - a.requests || (a.key < b.key ? -1 : 1));
+}
+
+// Claude Code's own estimate of the selection: the engine's cost counter (the `limits` records' `usd`, a per-process total
+// of every priced response), the highest reading of each selected session, summed. Null unless EVERY selected session has
+// a reading: a partial sum would be another selection's figure. A session resumed in a new process restarts the counter:
+// the readings are walked in time order, at each drop the previous reading is added to the total, and the last segment's
+// maximum at the end (the maximum for a counter that only rises, the sum of the segments for one that was reset).
+export function engineEstimate(records, want) {
+  let total = 0;
+  for (const sid of want) {
+    const xs = records.limits.filter((r) => r.session === sid && typeof r.usd === 'number' && Number.isFinite(r.usd)).sort((a, b) => String(a.ts).localeCompare(String(b.ts))).map((r) => r.usd);
+    if (!xs.length) return null;
+    let top = xs[0];
+    for (const x of xs.slice(1)) {
+      if (x < top) {
+        total += top;
+        top = x;
+      } else top = x;
+    }
+    total += top;
+  }
+  return want.size ? total : null;
+}
 
 // ---------------------------------------------------------------- locating sessions
 
@@ -411,7 +469,7 @@ const isMain = (a) => a === null || a === undefined || a === '' || a === 'main';
 // plugin's own $.model calls among them), less the transcript sum and the plugin's keep-alive pings. n/a when no
 // reading has a counter, when a session's figures come from the mod's records, or when the counter covers
 // clearly less than the transcripts (a process without readings).
-export function hiddenRequests({ records, want, transcriptUsd, fromRecords = false }) {
+export function hiddenRequests({ records, want, transcriptUsd, fromRecords = false, unpriced = 0 }) {
   const loads = new Map();
   for (const r of records.limits) {
     if (!want.has(r.session) || typeof r.usd !== 'number' || !Number.isFinite(r.usd)) continue;
@@ -423,6 +481,7 @@ export function hiddenRequests({ records, want, transcriptUsd, fromRecords = fal
   const out = { usd: null, engineUsd: null, transcriptUsd, pingsUsd, loads: loads.size, note: null };
   if (!loads.size) return { ...out, note: 'no reading of the engine cost counter' };
   if (fromRecords) return { ...out, note: 'a session without its transcript' };
+  if (unpriced > 0) return { ...out, note: `${unpriced} request(s) without a price are in the selection: the transcripts' dollar sum leaves them out` };
   let engine = 0;
   for (const list of loads.values()) {
     list.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
@@ -441,7 +500,8 @@ export function sessionBills({ sessions, model, records, source = {} }) {
   const r6 = (v) => Math.round(v * 1e6) / 1e6;
   for (const sid of sessions) {
     const transcriptUsd = r6((model.agents || []).filter((a) => a.session === sid).reduce((n, a) => n + (a.totals && Number.isFinite(a.totals.usd) ? a.totals.usd : 0), 0));
-    const h = hiddenRequests({ records, want: new Set([sid]), transcriptUsd, fromRecords: source[sid] === 'records' });
+    const unpriced = (model.agents || []).filter((a) => a.session === sid).reduce((n, a) => n + ((a.totals && a.totals.unpriced) || 0), 0);
+    const h = hiddenRequests({ records, want: new Set([sid]), transcriptUsd, fromRecords: source[sid] === 'records', unpriced });
     const hiddenUsd = h.usd === null ? null : r6(h.usd);
     const pingsUsd = r6(h.pingsUsd);
     out.set(sid, { actualUsd: hiddenUsd === null ? transcriptUsd : r6(transcriptUsd + hiddenUsd + pingsUsd), transcriptUsd, hiddenUsd, pingsUsd });
@@ -541,10 +601,14 @@ export async function buildReport(args, env = process.env) {
   const dirs = eventDirs({ data: args.data, pluginData: args.pluginData, env, cfgDir, legacy: args.legacy });
   let prices = null;
   let models = null;
+  let cards = [];
   try {
     const r = io.loadConfig({ dataDir: dirs[0], env });
-    prices = r.config.stats.pricesPerMTok;
-    models = r.config.models;
+    // WP5 round 6a: the effective tables: the shipped ones with the user's entries and the data folder's validated cards
+    cards = cardsOf(dirs[0]);
+    const eff = modelcard.withCards(r.config, r.explicit || {}, cards, { now: Date.now(), ccVersion: null });
+    prices = eff.stats.pricesPerMTok;
+    models = eff.models;
   } catch (e) {
     notes.push(`config not loaded (${e.message}); no cost estimates`);
   }
@@ -631,7 +695,11 @@ export async function buildReport(args, env = process.env) {
   const health = acc.componentHealth(events, records.end);
   // 0.4.6 item 4b(3): what the engine's own cost counter saw that no transcript shows (summary requests,
   // discarded precomputes), less the plugin's keep-alive pings (its own records).
-  const hidden = hiddenRequests({ records, want, transcriptUsd: model.totals.usd, fromRecords: Object.values(source).includes('records') });
+  // WP5 round 6a: with unpriced requests in the selection the transcripts' sum leaves them out, so a figure that subtracts
+  // it from the engine's counter would be wrong: the hidden-requests figure is then unknown (null), never a number.
+  const hidden = hiddenRequests({ records, want, transcriptUsd: model.totals.usd, fromRecords: Object.values(source).includes('records'), unpriced: model.totals.unpriced });
+  const unpricedBy = model.totals.unpriced ? unpricedKeys(requests, prices, cards) : [];
+  const claudeEstimate = engineEstimate(records, want);
   // 0.4.6 item 4b(4): the counterfactual (an estimate), on request.
   let vsOff;
   if (args.views && args.views.vsOff) {
@@ -641,7 +709,13 @@ export async function buildReport(args, env = process.env) {
     vsOff = cf.counterfactual(input, { actualUsd: hidden.usd === null ? model.totals.usd : model.totals.usd + hidden.usd + hidden.pingsUsd, transcriptUsd: model.totals.usd, pingsUsd: hidden.usd === null ? undefined : hidden.pingsUsd, bySession });
   }
   if (records.truncated) notes.push(`${records.truncated} telemetry record(s) were cut to their core fields (over the record size bound)`);
-  if (model.totals.unpriced) notes.push(`${model.totals.unpriced} request(s) on models without a price: their cost is left out (set stats.pricesPerMTok.<model>)`);
+  // A model with no price is counted and named, never priced at a guess and never summed as 0; a model Claude Code priced
+  // at another model's rates keeps its own note (that price is not used).
+  const notLearned = unpricedBy.filter((x) => !x.ccDefault);
+  const ccDefault = unpricedBy.filter((x) => x.ccDefault);
+  if (notLearned.length) notes.push(`price not learned yet (${notLearned.reduce((n, x) => n + x.requests, 0)} requests of ${notLearned.map((x) => x.key).join(', ')}): their cost is left out of the dollar figures (set stats.pricesPerMTok.<model>)`);
+  if (ccDefault.length) notes.push(`priced by Claude Code at another model's rates (not used): ${ccDefault.map((x) => x.key).join(', ')} (${ccDefault.reduce((n, x) => n + x.requests, 0)} requests left out of the dollar figures)`);
+  if (requests.some((r) => FAST_MODE_MODELS.includes(normalizeModelId(r.model)))) notes.push(FAST_MODE_NOTE);
   const noThink = model.totals.requests - model.totals.thinkRequests;
   if (noThink > 0) notes.push(`thinking tokens unknown for ${noThink} request(s) (records of an engine that does not report them); per-request means count only the known ones`);
   return {
@@ -662,6 +736,8 @@ export async function buildReport(args, env = process.env) {
     lifecycle: model.lifecycle,
     compaction: model.compaction,
     hidden,
+    claudeEstimateUsd: claudeEstimate,
+    unpricedKeys: unpricedBy,
     ...(vsOff ? { vsOff } : {}),
     limits: acc.limitsSummary(records.limits),
     components: { ...health, events: summarizeEvents(events) },
@@ -685,6 +761,8 @@ export async function buildReport(args, env = process.env) {
 
 const num = (n) => (n === null || n === undefined ? 'n/a' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 1 }));
 const usd = (n) => (n === null || n === undefined ? 'n/a' : (n < 0 ? '-' : '') + '$' + Math.abs(n).toFixed(Math.abs(n) >= 100 ? 2 : 4));
+// A group none of whose requests has a price shows no dollar (never $0); one with some priced requests shows their sum.
+const usdOf = (x, unpriced, requests) => (requests > 0 && unpriced === requests ? 'n/a' : usd(x));
 const pct = (x) => (x === null || x === undefined ? 'n/a' : `${(x * 100).toFixed(1)}%`);
 const pad = (s, w, right) => {
   const t = String(s ?? '-');
@@ -710,19 +788,25 @@ function compactionLines(L, c) {
   L.push(`  ${pad('type', 10)} ${pad('n', 4, true)} ${pad('rewrite tok', 12, true)} ${pad('rewrite $', 10, true)} ${pad('ctx after mean', 14, true)}`);
   for (const t of types) {
     const x = c.byType[t];
-    L.push(`  ${pad(t, 10)} ${pad(x.n, 4, true)} ${pad(num(x.rewrite), 12, true)} ${pad(usd(x.usd), 10, true)} ${pad(num(x.ctxAfterMean), 14, true)}`);
+    L.push(`  ${pad(t, 10)} ${pad(x.n, 4, true)} ${pad(num(x.rewrite), 12, true)} ${pad(usdOf(x.usd, x.unpriced, x.n), 10, true)} ${pad(num(x.ctxAfterMean), 14, true)}`);
   }
   const shown = c.list.slice(0, 40);
   for (const x of shown) L.push(`    ${new Date(x.ts).toISOString().slice(11, 19)}Z ${pad(x.agent, 20)} ${pad(x.type, 8)} before ${pad(num(x.ctxBefore), 9, true)} · after ${pad(num(x.ctxAfter), 9, true)} · rewrite ${pad(num(x.rewrite), 9, true)} (${usd(x.usd)})`);
   if (c.list.length > shown.length) L.push(`    ... ${c.list.length - shown.length} more (--json)`);
 }
 
+// A lever row none of whose events has a price shows n/a in every dollar column (never $0); a row that is partly unpriced
+// shows the figure of its priced events, and a line under the table says how many events are without a price.
 function leverTable(L, rows, keyCols) {
+  const none = (r) => r.unpriced > 0 && r.unpriced === r.events;
+  const d = (r, x) => (none(r) ? 'n/a' : usd(x));
   table(
     L,
     [...keyCols.map(([h, w]) => [h, w]), ['lever', 16], ['events', 6, true], ['tok added', 10, true], ['$ added', 10, true], ['tok kept out', 12, true], ['$ saved', 10, true], ['read-backs', 10, true], ['$ counter', 10, true], ['$ net', 10, true]],
-    rows.map((r) => [...keyCols.map(([, , f]) => f(r)), r.lever, r.events, num(r.tokensAdded), usd(r.usdAdded), num(r.tokensKeptOut), usd(r.usdSaved), r.readBacks, usd(r.usdCounter), usd(r.usdNet)]),
+    rows.map((r) => [...keyCols.map(([, , f]) => f(r)), r.lever, r.events, num(r.tokensAdded), d(r, r.usdAdded), num(r.tokensKeptOut), d(r, r.usdSaved), r.readBacks, d(r, r.usdCounter), d(r, r.usdNet)]),
   );
+  const partly = rows.filter((r) => r.unpriced > 0 && r.unpriced < r.events);
+  if (partly.length) L.push(`  (${partly.reduce((n, r) => n + r.unpriced, 0)} lever event(s) without a price are left out of the dollar columns of ${partly.length} row(s); a row without any price shows n/a)`);
 }
 
 export function formatReport(rep, views = {}) {
@@ -730,7 +814,7 @@ export function formatReport(rep, views = {}) {
   const t = rep.totals;
   const scope = rep.sessions.length === 1 ? `session ${rep.sessions[0]} (${rep.source[rep.sessions[0]] || 'records'})` : `${rep.sessions.length} sessions${rep.since ? ` since ${rep.since}` : ''}`;
   L.push(`usage-saver stats v2 · ${scope}`);
-  L.push(`requests ${num(t.requests)} · input ${num(t.in)} · cache read ${num(t.cr)} · cache write ${num(t.cw)} (5m ${num(t.cw5)}, 1h ${num(t.cw1)}) · output ${num(t.out)} · thinking ${num(t.think)} (${t.thinkRequests} of ${t.requests} requests report it) · est ${usd(t.usd)} list price`);
+  L.push(`requests ${num(t.requests)} · input ${num(t.in)} · cache read ${num(t.cr)} · cache write ${num(t.cw)} (5m ${num(t.cw5)}, 1h ${num(t.cw1)}) · output ${num(t.out)} · thinking ${num(t.think)} (${t.thinkRequests} of ${t.requests} requests report it) · est ${usdOf(t.usd, t.unpriced, t.requests)} list price${t.unpriced ? ` ${t.unpriced < t.requests ? `for the ${t.requests - t.unpriced} priced request(s) ` : ''}(${t.unpriced} request(s) without a price left out)` : ''}${typeof rep.claudeEstimateUsd === 'number' ? ` · Claude Code's estimate ${usd(rep.claudeEstimateUsd)}` : ''}`);
   const h = rep.hidden;
   if (h && h.usd !== null && h.usd !== undefined) L.push(`hidden requests (summaries, precomputes): ${usd(h.usd)} = engine cost counter ${usd(h.engineUsd)} - transcripts ${usd(h.transcriptUsd)} - keep-alive pings ${usd(h.pingsUsd)} (estimate: the engine's own list-price counter over ${h.loads} process(es); not in any transcript)`);
   else if (h && h.note) L.push(`hidden requests (summaries, precomputes): n/a (${h.note})`);
@@ -744,7 +828,7 @@ export function formatReport(rep, views = {}) {
     table(
       L,
       [['agent', 20], ['kind', 19], ['type/name', 20], ['model', 18], ['level', 14], ['req', 5, true], ['output', 9, true], ['thinking', 9, true], ['cache rd', 11, true], ['cache wr', 10, true], ['max ctx', 9, true], ['lapses', 6, true], ['est $', 10, true]],
-      rep.agents.map((a) => [a.agent, a.kind, a.name || a.agentType || '-', a.model || '-', a.level, a.totals.requests, num(a.totals.out), num(a.totals.think), num(a.totals.cr), num(a.totals.cw), num(a.totals.maxCtx), a.lapses.length, usd(a.totals.usd)]),
+      rep.agents.map((a) => [a.agent, a.kind, a.name || a.agentType || '-', a.model || '-', a.level, a.totals.requests, num(a.totals.out), num(a.totals.think), num(a.totals.cr), num(a.totals.cw), num(a.totals.maxCtx), a.lapses.length, usdOf(a.totals.usd, a.totals.unpriced, a.totals.requests)]),
     );
   }
   if (views.byCell) {
@@ -752,7 +836,7 @@ export function formatReport(rep, views = {}) {
     table(
       L,
       [['family', 8], ['class', 5], ['kind', 19], ['effort', 7], ['agents', 6, true], ['req', 6, true], ['think/req', 9, true], ['out/req', 8, true], ['levels', 22], ['lever net', 10, true], ['est $', 10, true]],
-      rep.byCell.map((c) => [c.family, c.class, c.kind, c.effort, c.agents, c.requests, num(c.thinkPerReq), num(c.outPerReq), Object.entries(c.levels).map(([k, v]) => `${k}:${v}`).join(' '), usd(c.leverNet), usd(c.usd)]),
+      rep.byCell.map((c) => [c.family, c.class, c.kind, c.effort, c.agents, c.requests, num(c.thinkPerReq), num(c.outPerReq), Object.entries(c.levels).map(([k, v]) => `${k}:${v}`).join(' '), usd(c.leverNet), usdOf(c.usd, c.unpriced, c.requests)]),
     );
   }
   if (views.byModel) {
@@ -760,7 +844,7 @@ export function formatReport(rep, views = {}) {
     table(
       L,
       [['model', 24], ['agents', 6, true], ['req', 6, true], ['output', 10, true], ['thinking', 10, true], ['think/req', 9, true], ['out/req', 8, true], ['lever net', 10, true], ['est $', 10, true]],
-      rep.byModel.map((m) => [m.model, m.agents, m.requests, num(m.out), num(m.think), num(m.thinkPerReq), num(m.outPerReq), usd(m.leverNet), usd(m.usd)]),
+      rep.byModel.map((m) => [m.model, m.agents, m.requests, num(m.out), num(m.think), num(m.thinkPerReq), num(m.outPerReq), usd(m.leverNet), usdOf(m.usd, m.unpriced, m.requests)]),
     );
   }
   if (views.levers) {
@@ -805,12 +889,12 @@ export function formatReport(rep, views = {}) {
     const kk = rep.keepalive;
     // Fix round 5: a missing dollar is never shown as $0: pings and periods without one are counted apart.
     const kUnp = (k) => (k.unpricedPings + k.unpriced > 0 ? ` · ${k.unpricedPings} ping(s) and ${k.unpriced} idle period(s) on the price bound (no dollar)` : '');
-    const kPer = (k) => (k.periods === 0 && k.unpriced > 0 ? '' : ` · idle periods ${k.periods}: ${Object.entries(k.byOutcome).map(([o, v]) => `${o} ${v}`).join(', ') || '-'} · re-writes avoided ${usd(k.avoidUsd)} · net ${usd(k.netUsd)}`);
+    const kPer = (k) => (k.periods === 0 && k.unpriced > 0 ? '' : ` · idle periods ${k.periods}: ${Object.entries(k.byOutcome).map(([o, v]) => `${o} ${v}`).join(', ') || '-'} · re-writes avoided ${usd(k.avoidUsd)} · net of settled periods ${usd(k.netUsd)}`);
     if (kk && (kk.pings || kk.periods || kk.unpriced || Object.keys(kk.stops).length)) L.push(`  keep-alive: ${kk.pings} ping(s), ${kk.answered} answered, ${kk.renewed} renewed the cache (${kk.pingUsd === null ? 'no dollar' : usd(kk.pingUsd)}${kk.outMean === null ? '' : `, ${num(kk.outMean)} output tokens mean`}${kk.shareMean === null ? '' : `, ${pct(kk.shareMean)} of the context read mean`}${kk.effortDiffers ? `; ${kk.effortDiffers} at another effort than the loop's: REPORT IT` : ''})${kPer(kk)}${kUnp(kk)}${Object.keys(kk.stops).length ? ` · stopped: ${Object.entries(kk.stops).map(([k, v]) => `${k} ${v}`).join(', ')}` : ''}`);
     const cc = rep.coldCut;
     if (cc && (cc.armed || cc.cut || Object.keys(cc.notArmed).length)) L.push(`  cold cut: armed ${cc.armed}, cut ${cc.cut}${cc.freedShareMean === null ? '' : ` (${pct(cc.freedShareMean)} of the context freed mean, ${num(cc.freedTokens)} tokens)`}${Object.keys(cc.notTaken).length ? `, not taken: ${Object.entries(cc.notTaken).map(([k, v]) => `${k} ${v}`).join(', ')}` : ''}${Object.keys(cc.notArmed).length ? ` · not armed: ${Object.entries(cc.notArmed).map(([k, v]) => `${k} ${v}`).join(', ')}` : ''} · window restored ${cc.restored}${cc.restoreFailed ? ` (${cc.restoreFailed} failed: REPORT IT)` : ''}`);
     const lim = rep.limits;
-    if (lim.readings) L.push('', `Rate limits (${lim.readings} readings): ${Object.entries(lim.windows).map(([k, w]) => `${k} ${w.first}% -> ${w.last}%`).join(' · ') || '-'}${lim.sessionUsd !== null ? ` · engine cost estimate ${usd(lim.sessionUsd)}` : ''}`);
+    if (lim.readings) L.push('', `Rate limits (${lim.readings} readings): ${Object.entries(lim.windows).map(([k, w]) => `${k} ${w.first}% -> ${w.last}%`).join(' · ') || '-'}${lim.sessionUsd !== null ? ` · engine cost counter, last reading ${usd(lim.sessionUsd)}` : ''}`);
   }
   const c = rep.components;
   const n = (k) => c.events.counts[k] || 0;
