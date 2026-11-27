@@ -1,0 +1,4 @@
+{"ts":"2026-11-23T09:59:59.000Z","session":"b5000000-0000-4000-8000-000000000001","agent":null,"agentType":null,"component":"lifecycle","action":"applied","switches":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"433000"}}
+{"ts":"2026-11-23T10:00:19.000Z","session":"b5000000-0000-4000-8000-000000000001","agent":"a1","agentType":null,"component":"agent","action":"spawn","kind":"subagent-oneshot","subagentType":"general-purpose","model":"claude-fable-5-2"}
+{"ts":"2026-11-23T10:00:49.000Z","session":"b5000000-0000-4000-8000-000000000001","agent":"atm","agentType":null,"component":"agent","action":"spawn","kind":"teammate","name":"m1-zone","model":"claude-haiku-5-5","isTeammate":true}
+{"ts":"2026-11-23T10:01:30.000Z","session":"b5000000-0000-4000-8000-000000000001","agent":null,"agentType":null,"component":"telemetry","action":"tripped","reason":"ENOSPC: no space left"}

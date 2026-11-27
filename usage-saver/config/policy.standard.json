@@ -1,0 +1,207 @@
+{
+  "version": 1,
+  "profile": "standard",
+  "description": "STANDARD (default profile): rules 1-9. Later rules win. Grades: B our A/B, D transcripts (simulated), P probe, DM default to measure.",
+  "rules": [
+    {
+      "id": "base",
+      "when": {},
+      "set": {
+        "rules.level": "lite",
+        "compaction.onAuto": "native",
+        "compaction.instructions": true,
+        "prefix.toolDiet": "defer",
+        "shape.bash.minChars": 8000,
+        "shape.bash.tight": false,
+        "shape.noise": true,
+        "shape.read.minChars": 24000,
+        "shape.read.code": false,
+        "background.suggestions": "off",
+        "background.awayRecap": "off",
+        "background.countdown": "off",
+        "ttl.session": "keep",
+        "resume.adviceMinContext": 300000,
+        "rotate.adviceAtContext": null,
+        "rotate.adviceAtRequests": null,
+        "rotate.noteAtContext": null
+      },
+      "grade": "D+P",
+      "basis": "0.5.0: the compaction window (433000, 333000 for r10) left STANDARD (STRONG and config/examples/keep-window.overlay.json set it); shaping: D 1-1.5% at measured re-fetch; background: P one fork per main turn + D 21% of interactive main (user decision: suggestions and away recap off in STANDARD); countdown: P; toolDiet: P teammate 34.4k -> 15.0k by deferral, all tools reachable (F-rt2-26)"
+    },
+    {
+      "id": "v040-levers",
+      "when": {},
+      "set": {
+        "background.progressSummaries": "off",
+        "foreground.fanOut": true,
+        "foreground.agentBash": true,
+        "compaction.reattach": true,
+        "compaction.cutAfterReply": true,
+        "compaction.skipAfterToolRound": true
+      },
+      "grade": "P",
+      "basis": "0.4.0 (verify rounds 1-2): progress summaries P3 none vs a few requests per session (3.7-4.4% of an interactive Haiku session); fan-out foreground P5 parent requests cut by 80%, cache read -88%; subagent Bash foreground P5 parent wakes halved (1h TTL only); re-attach P9 arm B no lost context and no violation vs arm A about a third lost and every tested rule broken; cut after the reply P10 (build probe i8s Haiku: deferred cut freed 0.82 vs 0.43, session cost +7%, one run each, both arms re-read 5 files); skip-once of the native summary after a tool round: build probe i8 (Haiku 2.1.332, P10 arm aa) the uncached part of the summary cut by about 90%, read share 0.718 -> 0.969, post-compaction write cut by about 60%, session cost -11.5%; 0.5.0: the warm advice at 400k left with the window (it sat at the 433k window's compaction point and never fired; P1 cache reads above 400k = 9.4%, upper bound). cache.midConvSystem stays keep: build probes i1 / i2h (2.1.332) and i2h331 (2.1.331): the value set at session.start comes after Claude Code read its capabilities (the 3 betas and the advisor tool stayed in every request); verify P2 measured the effect only with the variable set before the process starts (README: a manual setting)"
+    },
+    {
+      "id": "skill-listing-agents",
+      "when": { "kind": ["subagent-oneshot", "subagent-resumed", "subagent-background", "teammate"] },
+      "set": { "prefix.skillListing": "names-only" },
+      "grade": "P",
+      "basis": "the listing trim is for agents only; main keeps its listing (dropping it there is a B6 decision, verified only as 45.5k -> 38.7k with the shared cache intact). B1 review F10"
+    },
+    {
+      "id": "r025-rules",
+      "when": { "class": ["r025"] },
+      "set": { "rules.level": "full" },
+      "grade": "B",
+      "basis": "the whole v2 block measured 0.78 at equal quality on Mythos xhigh (a few pairs); Opus got 0.99, so other classes stay lite"
+    },
+    {
+      "id": "headless-main",
+      "when": { "kind": ["main-headless"] },
+      "set": { "prefix.toolDiet": "off" },
+      "grade": "P+DM",
+      "basis": "-p tool prefix is 4.9k (vs 20k interactive) and the diet loses the shared prefix: break-even about 40 requests. background.* is n/a here (no suggestion forks or away recap in -p) and stays inherited"
+    },
+    {
+      "id": "teams-ttl",
+      "when": { "kind": ["main-interactive"], "teams": true },
+      "set": { "ttl.session": "1h" },
+      "grade": "D",
+      "basis": "teammates -10.5% at 1h (long ones -17%), resumed agents -19..-40%; one-shot agents pay +13-15% at 1h, so everywhere else keep. The mechanism never overrides a TTL the user set"
+    },
+    {
+      "id": "hunter-pack",
+      "when": { "pack": ["hunter"], "packEnabled": ["hunter"], "kind": ["subagent-oneshot", "subagent-resumed", "subagent-background", "teammate"] },
+      "set": { "rules.pack": "hunter-v2" },
+      "grade": "B",
+      "basis": "Hunter pack (rules.packs.hunter.enabled, off by default): this exact text is the measured one; the pack's targeting is config rules.packs.hunter (0.2.x agentRegex / targetModelRegex); 0.2.x sent it to subagents and teammates only"
+    },
+    {
+      "id": "long-agent-lines",
+      "when": { "kind": ["teammate", "subagent-resumed"] },
+      "set": { "rules.longAgentLines": ["patch-data-files", "save-rerun-scripts", "no-bash-description"] },
+      "grade": "DM",
+      "basis": "own tool arguments are 26.8% of Mythos cost (29.1% for long teammates); the three quality-neutral lines; not sent to one-shot agents or main"
+    },
+    {
+      "id": "rotate-long-agents",
+      "when": { "kind": ["teammate", "subagent-resumed"] },
+      "set": { "resume.adviceMinContext": 200000 },
+      "grade": "D+P",
+      "basis": "0.4.1 item 2 (the probe runs of this project): rotating at a turn boundary saves r025 teammates 20.0% and Opus teammates 21.7% of their cost (<= 12.7% of the P1 total if every rotation is taken, 8.4% pessimistic); 400k is the robust threshold for r025 and the unknown classes; live Haiku: all notes delivered, all handoffs written, successor >= continuing agent in every pair at 0.78-0.95x the cost; stale-wake advice from 200k (D8). 0.5.0: the 400k note and advice left STANDARD with the window: they sat at the 433k window's compaction point and never fired; STRONG keeps its own 400k values"
+    },
+    {
+      "id": "rotate-long-agents-r025",
+      "when": { "class": ["r025"], "kind": ["teammate", "subagent-resumed"] },
+      "set": { "resume.adviceMinContext": 150000 },
+      "grade": "D",
+      "basis": "0.4.1 item 2: D8 stale-wake advice for r025 agents from 150k (many of the lapsed wakes >= 150k were r025 teammates)"
+    },
+    {
+      "id": "rotate-long-agents-r05",
+      "when": { "class": ["r05"], "kind": ["teammate", "subagent-resumed"] },
+      "set": { "rotate.adviceAtContext": 300000, "rotate.noteAtContext": [300000] },
+      "grade": "D",
+      "basis": "0.4.1 item 2: Opus rotations are half as dear (write $8/M vs $16/M): 300k beats 400k in every scenario of the sensitivity runs and 250k when pessimistic, with a third fewer rotations than 250k"
+    },
+    {
+      "id": "rotate-off-r025-teammates",
+      "when": { "class": ["r025"], "kind": ["teammate"] },
+      "set": { "rotate.adviceAtContext": null, "rotate.noteAtContext": null },
+      "grade": "H",
+      "basis": "0.4.6 (the long-session replay, three independent analyses): the 400k note and advice of rotate-long-agents sat on the 400k compaction point of the 433k window (window - 33k), and the notes that did go out (from a 370k overlay) caused no rotations; off for r025 teammates. Opus (r05) teammates keep 300k, below the firing point"
+    },
+    {
+      "id": "refuse-with-handoff",
+      "when": {},
+      "set": { "resume.refuseOnce": "with-handoff" },
+      "grade": "D",
+      "basis": "0.4.1 item 3 (the probe runs of this project): lapsed wakes >= 150k cost 4.1% of P1 of extra re-write; a successor from a handoff was cheaper every time, without one only rarely: the first wake of a lapsed large agent is refused once only when the agent declared Handoff file: <path> and the file exists (exempt prefixes SAFETY-STOP, OPERATOR NOTE, BRIEF CHANGE, SHUTDOWN: built-in default)"
+    },
+    {
+      "id": "agents-tight-small",
+      "when": { "kind": ["subagent-oneshot", "subagent-resumed", "subagent-background", "teammate"], "ctx": ["0-50k", "50-100k"] },
+      "set": { "shape.bash.tight": true },
+      "grade": "D+P",
+      "basis": "0.4.1 item 5 (the probe runs of this project): below 100k of agent context the break-even re-fetch rate of the 4k spill is >= 89% (measured re-fetch 49%, Fable 72%), so it pays at any realistic rate (Haiku at 25k: -5.4% / -6.4% with middle questions, -14% without; Fable max short context -11%); above 100k it is about 0 or worse (+7.7% at 210k). The agent's context comes from the mod's ledger mirror; unknown context: not tight"
+    },
+    {
+      "id": "hunter-team-members",
+      "when": { "packEnabled": ["hunter"], "kind": ["teammate"], "name": "^m[1-5]-", "hunterEvidence": true },
+      "set": { "rules.pack": "hunter-v2", "rules.longAgentLines": ["patch-data-files", "save-rerun-scripts", "no-bash-description"], "shape.bash.markers": ["POC:", "CONTROL:", "PATHCHECK:", "SAFETY-STOP:", "DONE R", "HANDOFF R"] },
+      "grade": "B+DM",
+      "basis": "Hunter pack (rules.packs.hunter.enabled, off by default): 0.4.1 item 4 (hunter yin-yang): the hunter skill's team seats m1..m5 (TEAM-MODE.md) get the measured pack text, the three long-agent lines and the workflow's marker lines (POC, CONTROL, PATHCHECK, SAFETY-STOP, DONE R<n>, HANDOFF R<n>) kept in a spill preview; rotation numbers come from rotate-long-agents. Only while the hunter pack is enabled and the seat shows hunter evidence beyond its name (a hunter-* type, or a spawn text naming a hunter agent, the hunter skill or a bug bounty: 0.4.1 review); the user's overlay still wins"
+    },
+    {
+      "id": "hunter-team-challengers",
+      "when": { "packEnabled": ["hunter"], "kind": ["teammate"], "name": "^r5-", "hunterEvidence": true },
+      "set": { "rules.pack": "hunter-v2", "rules.longAgentLines": ["patch-data-files", "save-rerun-scripts", "no-bash-description"], "shape.bash.markers": ["POC:", "CONTROL:", "PATHCHECK:", "SAFETY-STOP:", "DONE R", "HANDOFF R"] },
+      "grade": "B+DM",
+      "basis": "Hunter pack (rules.packs.hunter.enabled, off by default): 0.4.1 item 4: the team's challengers (r5-<zone>) live as long as members and print the same markers"
+    },
+    {
+      "id": "hunter-workflow-markers",
+      "when": { "packEnabled": ["hunter"], "agentType": "^hunter-" },
+      "set": { "shape.bash.markers": ["POC:", "CONTROL:", "PATHCHECK:", "SAFETY-STOP:", "DONE R", "HANDOFF R"] },
+      "grade": "DM",
+      "basis": "Hunter pack (rules.packs.hunter.enabled, off by default): 0.4.1 item 4: the hunter skill's finders, verifiers, critics and preparers print the same marker lines; a spill preview keeps them"
+    },
+    {
+      "id": "role-lines-teammate",
+      "when": { "kind": ["teammate"] },
+      "set": { "rules.roleLines": ["teammate-one-message"] },
+      "grade": "P",
+      "basis": "0.4.0 item 9: P1 most of the wasted lead wakes were teammate messages"
+    },
+    {
+      "id": "keepalive",
+      "when": { "kind": ["main-interactive"] },
+      "set": { "keepalive.enabled": true, "keepalive.maxPings": 2, "keepalive.minContext": 50000 },
+      "grade": "D+P",
+      "basis": "project decision; gate passed for main (F-rt2-25: a ping = one cache read + 4 output tokens, about 1.3% of the re-write it prevents); main 4.6% at 2 pings. Only 1h-cache agents the session lists as idle (mechanism guard, B9b)"
+    },
+    {
+      "id": "keepalive-subagents",
+      "when": { "kind": ["subagent-oneshot", "subagent-resumed", "subagent-background"] },
+      "set": { "keepalive.enabled": false, "keepalive.maxPings": 2, "keepalive.minContext": 200000 },
+      "grade": "DM",
+      "basis": "one-shot and background subagents stay off: whether one is ever woken again is unknown at its end (end-of-life pings are the loss in the sim)"
+    },
+    {
+      "id": "keepalive-resumed",
+      "when": { "kind": ["subagent-resumed"] },
+      "set": { "keepalive.enabled": true },
+      "grade": "P+D",
+      "basis": "B9b measurement (Fable 5.2 subagent fork, 2.1.331): the ping read nearly all the cached tokens with 4 output tokens (6.6% of the re-write at 5m; about 1.7% at a 200k context and 1h); the pinged agent resumed past its TTL with a full hit while the control re-wrote its context. On only for subagents the lead has woken before (resumed builders, reviewers: WAKE-CACHE 4.5% at N=2), from 200k, 2 pings"
+    },
+    {
+      "id": "keepalive-main-r05",
+      "when": { "class": ["r05"], "kind": ["main-interactive"] },
+      "set": { "keepalive.maxPings": 4, "keepalive.minContext": 50000 },
+      "grade": "D",
+      "basis": "5.4% at 4 pings vs 4.6% at 2"
+    },
+    {
+      "id": "keepalive-not-teammates",
+      "when": { "kind": ["teammate"] },
+      "set": { "keepalive.enabled": false },
+      "grade": "P",
+      "basis": "F-rt2-17: the engine refuses keep-alive forks for in-process teammates"
+    },
+    {
+      "id": "keepalive-r10",
+      "when": { "class": ["r10"] },
+      "set": { "keepalive.maxPings": 2 },
+      "grade": "D",
+      "basis": "reads cost 0.1x input: 4 pings are worse than 2 (main 2.5% vs 3.4%)"
+    },
+    {
+      "id": "per-agent-ttl",
+      "when": {},
+      "set": { "ttl.perAgent": "off" },
+      "grade": "D",
+      "basis": "about 0.6% of a run in the user's mix; the mechanism serialises request starts; left out of the build"
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "description": "max-measured overlay (release 0.3.0: every MEASURED saver on, rules text level stays STANDARD). Put on top of profile standard as <data>/policy.json (install-0.3.0.sh copies it there when no policy.json exists). Turns on: stub compaction at the automatic compaction for the main sessions only (teammates and one-shot subagents keep the native summary) on the models probed (Haiku 5.5, Sonnet 5.5, Opus 5.5, Fable 5.2, Mythos 5.2, Opus 4.8 (0.4.2); resumed and background subagents keep the native summary by constraint; every other model keeps it), the cold-time cut of the interactive main session from 100k (STRONG behaviour; never resumed subagents), STRONG per-agent tool removal (keep-list), refuse-once with the exempt prefixes (with its thresholds), and the team-workflow rules of config/examples/team-workflow.overlay.json (without the rotation note and advice for Fable/Mythos seats). It names no rules level, and no effort, thinking or model setting: those are not knobs. The companion config key shape.neverTrim.dirs [src, src-latest, re, bin] (hunter workspaces) is a plain key of config.json, set by the install script. Undo: delete <data>/policy.json, or /usage-saver:profile reset --all.",
+  "rules": [
+    {
+      "id": "stub-auto",
+      "when": { "kind": ["main-interactive", "main-headless"], "model": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2", "claude-opus-4-8"] },
+      "set": { "compaction.onAuto": "stub" },
+      "grade": "P+H",
+      "basis": "0.4.6 (a replay of long sessions, three independent analyses): main kinds only. On long Mythos teammates the stub cost more than the native summary over the replayed sessions: every request after a stub read only the shared prefix and re-wrote most of the context at the 1h price, re-stubs followed, and the carried thinking left far more context after a stub than after a native summary; teammates and one-shot subagents now keep the native summary. Earlier basis, B7 probes and the re-probes after the B7 review fixes (Sonnet 5.5, Opus 5.5, Fable 5.2, 2.1.331): stub answer, 47-50% freed, no summary request, the next request read the system prompt + tools, cleared results fetched by handle, SAFETY-STOP results whole; Mythos 5.2 at max on 2.1.332 (0.4.2, the probe runs of this project): stub interactive / headless / one-shot subagent and re-stub at -p --resume, 0 HTTP 400, all answers right, interactive cost from the boundary -73% vs the native summary; Opus 4.8 at xhigh on 2.1.332 (0.4.2, the probe runs of this project): the same checks, all passed in-process, -38% from the boundary (a --resume of a stubbed Opus 4.8 session gets one HTTP 400 that Claude Code retries without thinking). Only the kinds B7 allows (constraint stub-scope keeps resumed and background subagents native) and only the probed models (every other model keeps the native summary; the mechanism refuses them too: model-not-probed)"
+    },
+    {
+      "id": "cold-cut-main",
+      "when": { "kind": ["main-interactive"], "ctx": ["100-200k", "200-400k", "400-700k", "700k+"], "model": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2", "claude-opus-4-8"] },
+      "set": { "compaction.onCold": "results" },
+      "grade": "P",
+      "basis": "STRONG cold-compact rule (main interactive from 100k): measured on Fable 5.2, Haiku, Mythos 5.2 (0.4.2) and Opus 4.8 (0.4.2) after a lapse of a few minutes: the first request wrote between an eighth and a third of the context instead of re-writing all of it. Only after the cache is known to have lapsed (mechanism); stub-probed models only"
+    },
+    {
+      "id": "cold-cut-not-resumed",
+      "when": { "kind": ["subagent-resumed"] },
+      "set": { "compaction.onCold": "off" },
+      "grade": "P",
+      "basis": "F-rt2-19..24: a stub does not survive a subagent's in-process resume; the cold cut stays off for resumed subagents"
+    },
+    {
+      "id": "strong-diet",
+      "when": { "kind": ["teammate", "subagent-oneshot", "subagent-resumed", "subagent-background"] },
+      "set": { "prefix.toolDiet": "keep-list" },
+      "grade": "P",
+      "basis": "STRONG S5d: removal measured teammate 34.4k -> 11.2k (3.8k more than deferral); Haiku subagent first request 9,830 (STANDARD) -> 5,471 (STRONG); only agents with the full default tool pool; a tool the spawn text names, any loop already called, or prefix.keepTools lists stays; the main session is never dieted by removal"
+    },
+    {
+      "id": "refuse-once",
+      "when": {},
+      "set": { "resume.refuseOnce": true, "resume.refuseExemptPrefixes": ["SAFETY-STOP", "OPERATOR NOTE", "BRIEF CHANGE", "SHUTDOWN"] },
+      "grade": "ruling+P",
+      "basis": "project decision (STRONG default): a message to an agent whose cache lapsed is refused once with the facts (the identical repeat passes); never in claude -p, never to a warm agent (keep-alive renewals count, R1); a message starting with an exempt prefix is never refused. Matrix re-run (Fable 5.2): exempt SAFETY STOP delivered with the stale-wake line, control refused once"
+    },
+    {
+      "id": "refuse-once-r025-teammates",
+      "when": { "class": ["r025"], "kind": ["teammate"] },
+      "set": { "resume.refuseMinContext": 150000 },
+      "grade": "ruling",
+      "basis": "D8: Fable/Mythos teammates from 150k, everyone else from 200k (resuming a lapsed Mythos agent of several hundred k re-writes its whole context at the 1h-write price, several times what a fresh agent with a handoff costs)"
+    },
+    {
+      "id": "team-members",
+      "when": { "kind": ["teammate"], "name": "^m[1-5]-" },
+      "set": {
+        "resume.adviceMinContext": 150000,
+        "rotate.adviceAtContext": 300000,
+        "rotate.noteAtContext": 300000,
+        "rules.pack": "hunter-v2",
+        "rules.longAgentLines": ["patch-data-files", "save-rerun-scripts", "no-bash-description"],
+        "shape.bash.markers": ["POC:", "CONTROL:", "PATHCHECK:", "SAFETY-STOP:", "DONE R", "HANDOFF R"]
+      },
+      "basis": "config/examples/team-workflow.overlay.json: the workflow's hand-off rule at 300k (G3 note at the skill's 300k), its wake-vs-successor line at 150k; the measured pack text for every member whatever its model; the long-agent add-on; the workflow's marker lines always kept in a spill preview (G5)"
+    },
+    {
+      "id": "team-challengers",
+      "when": { "kind": ["teammate"], "name": "^r5-" },
+      "set": {
+        "resume.adviceMinContext": 150000,
+        "rotate.adviceAtContext": 300000,
+        "rotate.noteAtContext": 300000,
+        "rules.pack": "hunter-v2",
+        "rules.longAgentLines": ["patch-data-files", "save-rerun-scripts", "no-bash-description"],
+        "shape.bash.markers": ["POC:", "CONTROL:", "PATHCHECK:", "SAFETY-STOP:", "DONE R", "HANDOFF R"]
+      },
+      "basis": "config/examples/team-workflow.overlay.json: challengers live as long as members and follow the same hand-off numbers and markers"
+    },
+    {
+      "id": "team-seats-r025-no-rotate",
+      "when": { "kind": ["teammate"], "name": "^m[1-5]-|^r5-", "class": ["r025"] },
+      "set": { "rotate.adviceAtContext": null, "rotate.noteAtContext": null },
+      "grade": "H",
+      "basis": "0.4.6 (the long-session replay, three independent analyses): the hand-off notes that reached Mythos team seats (370k overlay) caused no rotations; the seats ran to compaction instead. Off for Fable/Mythos (r025) seats, as STANDARD now has it for r025 teammates; the Opus seats keep the workflow's 300k"
+    },
+    {
+      "id": "workflow-markers",
+      "when": { "agentType": "^hunter-" },
+      "set": { "shape.bash.markers": ["POC:", "CONTROL:", "PATHCHECK:", "SAFETY-STOP:", "DONE R", "HANDOFF R"] },
+      "basis": "config/examples/team-workflow.overlay.json: the workflow's verifiers, critics and finders print the same marker lines (G5): a spill preview keeps them"
+    },
+    {
+      "id": "agent-connectors-0.4.6",
+      "when": { "kind": ["subagent-oneshot", "subagent-resumed", "subagent-background", "teammate"] },
+      "set": { "prefix.agentConnectors": "drop-unmentioned" },
+      "grade": "P+D",
+      "basis": "0.4.1 item 1, STANDARD's rule until 0.4.6, now opt-in (the probe runs of this project): agents called an mcp__ tool never in a set of long multi-agent sessions, and no spawn text named a connector; leaving the claude.ai connectors out of an agent saves about 1.1k tokens on its first request and 1.8k on each later one (0.28% of the total). Main is never touched"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+Notes from the usage-saver plugin. They remove waste, not work, and never mean a skipped step, check or required read; task instructions win where they differ.
+- The operator prefers decide-then-act: once evidence supports the next step, it is taken. Code, commands and long plans go straight into the tool call or file, not drafted first.
+- Reading only the needed part of a file (Read offset/limit, sed -n or a line-numbered search) costs less context than reading the whole file; reference documents are read by the section needed.
+- A whole-file Read of a large document may return only its head and an outline; then read the parts you need with offset/limit.
+- Very long command output is saved to a file; a search or a ranged Read of that file replaces re-running the command.
+- A failing command's output is cut to about 10k characters, middle removed, so a run that may print more works best sent to a file and searched.
+- Large files are written in parts of about 20k characters; one response stays under about 20k output tokens.
+- A path:line citation stands in for content already in a file.
+- After two failed attempts at one step, the evidence and assumptions are re-checked before a third.
+- A flag, option, API or function is confirmed to exist in the installed version before use.

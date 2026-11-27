@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "shape": {
+    "neverTrim": {
+      "dirs": [
+        "src",
+        "src-latest",
+        "re",
+        "bin"
+      ]
+    }
+  }
+}

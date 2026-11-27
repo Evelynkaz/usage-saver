@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "description": "0.4.6 example text",
+  "rules": [
+    {
+      "id": "team-members",
+      "when": { "kind": ["teammate"], "name": "^m[1-5]-" },
+      "set": {
+        "resume.adviceMinContext": 150000,
+        "rotate.adviceAtContext": 300000,
+        "rotate.noteAtContext": 300000,
+        "rules.pack": "hunter-v2",
+        "rules.longAgentLines": ["patch-data-files", "save-rerun-scripts", "no-bash-description"],
+        "shape.bash.markers": ["POC:", "CONTROL:", "PATHCHECK:", "SAFETY-STOP:", "DONE R", "HANDOFF R"]
+      },
+      "basis": "0.4.6 example text"
+    },
+    {
+      "id": "team-challengers",
+      "when": { "kind": ["teammate"], "name": "^r5-" },
+      "set": {
+        "resume.adviceMinContext": 150000,
+        "rotate.adviceAtContext": 300000,
+        "rotate.noteAtContext": 300000,
+        "rules.pack": "hunter-v2",
+        "rules.longAgentLines": ["patch-data-files", "save-rerun-scripts", "no-bash-description"],
+        "shape.bash.markers": ["POC:", "CONTROL:", "PATHCHECK:", "SAFETY-STOP:", "DONE R", "HANDOFF R"]
+      },
+      "basis": "0.4.6 example text"
+    },
+    {
+      "id": "team-seats-r025-no-rotate",
+      "when": { "kind": ["teammate"], "name": "^m[1-5]-|^r5-", "class": ["r025"] },
+      "set": { "rotate.adviceAtContext": null, "rotate.noteAtContext": null },
+      "grade": "H",
+      "basis": "0.4.6 example text"
+    },
+    {
+      "id": "workflow-markers",
+      "when": { "agentType": "^hunter-" },
+      "set": { "shape.bash.markers": ["POC:", "CONTROL:", "PATHCHECK:", "SAFETY-STOP:", "DONE R", "HANDOFF R"] },
+      "basis": "0.4.6 example text"
+    }
+  ]
+}

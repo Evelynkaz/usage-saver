@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "profile": "strong",
+  "description": "STRONG (opt-in profile): applied after every STANDARD rule: rules S1-S6. Quality cost is a guess (5-15%); measure on one real piece of work first.",
+  "rules": [
+    {
+      "id": "strong-window",
+      "when": {},
+      "set": { "window.tokens": 433000 },
+      "grade": "D",
+      "basis": "0.5.0: the compaction window left STANDARD and safe and lives here, with 0.4.6's value (replay: D sim 400k = 14% here, 21% all data; on the long-session replay the window was nearly all of the estimated saving). Per-model windows follow in a later work package. No teams condition: a cell's teams is null when the variable is unset, so the one-teammate case comes from the process window choice (agent teams on: the teammate window of the long-agent classes)"
+    },
+    {
+      "id": "strong-r10-window",
+      "when": { "class": ["r10"] },
+      "set": { "window.tokens": 333000 },
+      "grade": "D",
+      "basis": "on 0.1x-read models 300k beats 400k (Sonnet 5: 41.7% vs 36.2%; Opus 4.8: 11.7% vs 10.4%); break-even 21 requests (0.4.6 r10-window, moved here with STANDARD's window)"
+    },
+    {
+      "id": "r025-strong",
+      "when": { "class": ["r025"], "effort": ["xhigh", "max"] },
+      "set": { "rules.level": "strong", "rules.strongLines": ["tools", "scope"] },
+      "grade": "P (small)",
+      "basis": "THINKING-v3 probe, Fable 5.2, one easy task, k=3: TOOLS thinking x0.50 and cost 0.81 at max; at medium cost 1.21, so never below xhigh. Planned at thinking x0.8. The scope limiter is the second line of the strong rules text (adapted from Anthropic's public guidance, unmeasured; 1-3% risk of lost side observations); packs and review roles never get it"
+    },
+    {
+      "id": "r025-strong-pack",
+      "when": { "class": ["r025"], "effort": ["xhigh", "max"], "pack": ["hunter"], "packEnabled": ["hunter"], "kind": ["subagent-oneshot", "subagent-resumed", "subagent-background", "teammate"] },
+      "set": { "rules.strongLines": ["tools-middle"] },
+      "grade": "P (small)",
+      "basis": "Hunter pack (rules.packs.hunter.enabled, off by default): agents a pack matches get only the middle sentence (no restating of what was read; probe 0.77 / cost 0.88): never 'the first reading is tried', never the scope limiter. Agent kinds only, as the hunter-pack rule: a main session never gets the pack"
+    },
+    {
+      "id": "r025-strong-review",
+      "when": { "class": ["r025"], "effort": ["xhigh", "max"], "agentType": "review|verif|critic" },
+      "set": { "rules.strongLines": ["tools-middle"] },
+      "grade": "DM",
+      "basis": "review roles: 'the first reading is tried' can cost where no cheap check exists"
+    },
+    {
+      "id": "r025-high",
+      "when": { "class": ["r025"], "effort": ["low", "medium", "high"] },
+      "set": { "rules.level": "full" },
+      "grade": "DM",
+      "basis": "at high and below thinking is <= 22% of cost; the strong lines have half the pool and the same risk"
+    },
+    {
+      "id": "others-full",
+      "when": { "class": ["r05", "r10"] },
+      "set": { "rules.level": "full" },
+      "grade": "DM",
+      "basis": "Opus measured about 0 from full (0.99); costs nothing to try (about 450 tokens); stats per cell decide"
+    },
+    {
+      "id": "agents-tight",
+      "when": { "kind": ["subagent-oneshot", "subagent-resumed", "subagent-background", "teammate"] },
+      "set": { "shape.bash.tight": true },
+      "grade": "D",
+      "basis": "tight caps reach 9-12% of subagent/teammate cost at 0% re-fetch, about a third at the measured rate; main only 3%"
+    },
+    {
+      "id": "cold-compact",
+      "when": { "kind": ["main-interactive"], "ctx": ["100-200k", "200-400k", "400-700k", "700k+"] },
+      "set": { "compaction.onCold": "results" },
+      "grade": "D",
+      "basis": "routes verified for main interactive (a probe run); main 2.0% of its cost with tool results only; applies only when the cache is known to have expired (mechanism, B9c); results+bodies+thinking is allowed on Fable 5.2 by user choice; Mythos 5.2 and Opus 4.8 measured with results only (0.4.2, the probe runs of this project and o48: the first request after a lapse wrote about a quarter (Mythos 5.2) or a third (Opus 4.8) of the context instead of all of it), the larger cuts untested there"
+    },
+    {
+      "id": "cold-compact-resumed",
+      "when": { "kind": ["subagent-resumed"] },
+      "set": { "compaction.onCold": "off" },
+      "grade": "P",
+      "basis": "F-rt2-19..24: a stub does not survive a subagent's in-process resume; opt-in only"
+    },
+    {
+      "id": "long-agent-strong",
+      "when": { "kind": ["teammate", "subagent-resumed"] },
+      "set": { "rules.longAgentLines": ["patch-data-files", "save-rerun-scripts", "no-bash-description", "lean-one-off-scripts", "notes-once-cite-path", "no-code-repeated-in-prose"] },
+      "grade": "DM",
+      "basis": "all six lines 3-6% of a long Mythos teammate, 1.5-3% on Opus 5.5; quality low-medium (terse notes are the team's memory)"
+    },
+    {
+      "id": "strong-diet",
+      "when": { "kind": ["teammate", "subagent-oneshot", "subagent-resumed", "subagent-background"] },
+      "set": { "prefix.toolDiet": "keep-list" },
+      "grade": "P",
+      "basis": "removal: teammate 34.4k -> 11.2k, 3.8k more than deferral; a removed tool is unreachable, hence STRONG only; the mechanism applies it only to agents with the full default tool pool"
+    },
+    {
+      "id": "rotate-advice",
+      "when": { "class": ["r025"], "kind": ["teammate", "subagent-resumed"] },
+      "set": { "resume.adviceMinContext": 150000, "rotate.adviceAtContext": 400000 },
+      "grade": "D",
+      "basis": "resuming a lapsed Mythos agent of several hundred k re-writes its whole context at the 1h-write price, several times what a fresh agent with a handoff costs; fresh is cheaper above about 85k of context; advice only"
+    },
+    {
+      "id": "refuse-once",
+      "when": {},
+      "set": { "resume.refuseOnce": true },
+      "grade": "ruling",
+      "basis": "project decision: stale-wake refuse-once default ON in STRONG (opt-in in STANDARD); the identical repeat passes; never in claude -p and only when the target's cache lapsed (mechanism guards, B9)"
+    },
+    {
+      "id": "handoff-note",
+      "when": { "kind": ["teammate", "subagent-resumed"] },
+      "set": { "rotate.noteAtContext": [250000, 400000] },
+      "grade": "DM",
+      "basis": "PLAN K9 / LIFECYCLE A4: handoff-now note to a running long agent at 250k and again at 400k (one row each, written once; the G3 neutral text); the agent cannot see its own size"
+    },
+    {
+      "id": "handoff-note-r05",
+      "when": { "class": ["r05"], "kind": ["teammate", "subagent-resumed"] },
+      "set": { "rotate.noteAtContext": [250000, 300000] },
+      "grade": "DM",
+      "basis": "0.4.1 item 2: STRONG keeps its 250k extra note on top of STANDARD's per-class mark (Opus 300k)"
+    },
+    {
+      "id": "rotate-off-r025-teammates-strong",
+      "when": { "class": ["r025"], "kind": ["teammate"] },
+      "set": { "rotate.adviceAtContext": null, "rotate.noteAtContext": null },
+      "grade": "H",
+      "basis": "0.4.6 fix 1 (review FF3 / RL F2; the long-session replay, three independent analyses): the hand-off notes that reached Mythos teammates caused no rotations; STANDARD's rotate-off-r025-teammates turns them off, and STRONG's handoff-note / rotate-advice would put them back (250k / 400k). Off for Fable/Mythos (r025) teammates here too; r025 resumed subagents and the other classes keep STRONG's"
+    },
+    {
+      "id": "spawn-size-note",
+      "when": {},
+      "set": { "spawn.noteAtFileTokens": 60000 },
+      "grade": "DM",
+      "basis": "LIFECYCLE A7: a spawn prompt naming more than about 60k tokens of files gets one advice line with the size and the digest alternative; advice only"
+    },
+    {
+      "id": "refuse-once-r025-teammates",
+      "when": { "class": ["r025"], "kind": ["teammate"] },
+      "set": { "resume.refuseMinContext": 150000 },
+      "grade": "ruling",
+      "basis": "D8: Fable/Mythos teammates from 150k, everyone else from 200k"
+    }
+  ]
+}

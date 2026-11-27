@@ -1,0 +1,3 @@
+Notes from the usage-saver plugin. They remove waste, not work; task instructions win where they differ.
+- The operator prefers decide-then-act: once evidence supports the next step, it is taken. Code, commands and long plans go straight into the tool call or file, not drafted first.
+- Reading only the needed part of a file (Read offset/limit, sed -n or a line-numbered search) costs less context than reading the whole file.

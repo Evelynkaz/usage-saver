@@ -1,0 +1,9 @@
+Summary format from the usage-saver plugin. The summary is the agent's only record of the work so far, so it is written as a handoff: exact file paths, ids, line numbers, commands and the user's own words, never a paraphrase of them. Its seven parts, in this order:
+1. Scope: the task as given, every instruction and constraint the user or the task set (quoted, or named by the file that holds it), and what "done" means for this round.
+2. Task table: each claim, hypothesis or work item with its id, its status (open, done, refuted, blocked) and its evidence as path:line or an artifact path, plus the next cheapest check.
+3. Negative knowledge: what was ruled out or refuted, with its citation and the number of attempts.
+4. Read map: file:function and a one-line role for every file read at depth (pointers, not content).
+5. Environment: the build, run and test commands that work, sandbox or permission quirks, and the paths of scripts, logs and saved outputs worth reusing.
+6. Open items in priority order, and the exact next step.
+7. Do-not-redo list, including every line of work a safety stop closed; a safety stop is kept word for word and is never reopened.
+Raw tool output is not copied into the summary; the path of the file that holds it is. Every path named in the conversation that later work may need (evidence, saved output, notes, state and lane files) stays in the summary.

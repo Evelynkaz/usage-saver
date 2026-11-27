@@ -1,0 +1,15 @@
+{
+  "name": "usage-saver",
+  "owner": {
+    "name": "Evelynkaz"
+  },
+  "description": "Marketplace for the usage-saver plugin.",
+  "plugins": [
+    {
+      "name": "usage-saver",
+      "source": "./usage-saver",
+      "description": "A usage saver for Claude Code on every model: it lowers token cost without changing the effort level, the thinking settings or the model; optional hunter pack.",
+      "version": "0.5.0"
+    }
+  ]
+}

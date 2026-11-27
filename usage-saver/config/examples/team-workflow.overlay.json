@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "description": "EXAMPLE overlay for a team workflow whose teammates are named <seat>-<zone> (m1- .. m5-) and challengers r5-<zone>. Documentation only: nothing loads it. To use it, copy it to <data>/policy.json (or append its rules there); /usage-saver:profile cell --name m1-zone shows the effect. It sets no effort, thinking or model: those are not knobs. For a hunter workspace, the companion config/examples/team-workflow.config.json (copy its keys into <data>/config.json) also keeps re/ and bin/ (decompiled and binary-tool folders) untrimmed, beside the default src/ and src-latest/.",
+  "rules": [
+    {
+      "id": "team-members",
+      "when": { "kind": ["teammate"], "name": "^m[1-5]-" },
+      "set": {
+        "resume.adviceMinContext": 150000,
+        "rotate.adviceAtContext": 300000,
+        "rotate.noteAtContext": 300000,
+        "rules.pack": "hunter-v2",
+        "rules.longAgentLines": ["patch-data-files", "save-rerun-scripts", "no-bash-description"],
+        "shape.bash.markers": ["POC:", "CONTROL:", "PATHCHECK:", "SAFETY-STOP:", "DONE R", "HANDOFF R"]
+      },
+      "basis": "the workflow's own hand-off rule at 300k, and its wake-vs-successor line at 150k; the measured pack text for every member whatever its model; the long-agent add-on for long-lived teammates; the workflow's marker lines (POC, CONTROL, PATHCHECK, SAFETY-STOP, DONE R<n>, HANDOFF R<n>) always kept in a spill preview (G5)"
+    },
+    {
+      "id": "team-challengers",
+      "when": { "kind": ["teammate"], "name": "^r5-" },
+      "set": {
+        "resume.adviceMinContext": 150000,
+        "rotate.adviceAtContext": 300000,
+        "rotate.noteAtContext": 300000,
+        "rules.pack": "hunter-v2",
+        "rules.longAgentLines": ["patch-data-files", "save-rerun-scripts", "no-bash-description"],
+        "shape.bash.markers": ["POC:", "CONTROL:", "PATHCHECK:", "SAFETY-STOP:", "DONE R", "HANDOFF R"]
+      },
+      "basis": "challengers live as long as members and follow the same hand-off numbers and markers"
+    },
+    {
+      "id": "team-seats-r025-no-rotate",
+      "when": { "kind": ["teammate"], "name": "^m[1-5]-|^r5-", "class": ["r025"] },
+      "set": { "rotate.adviceAtContext": null, "rotate.noteAtContext": null },
+      "grade": "H",
+      "basis": "0.4.6 (the long-session replay, three independent analyses): the hand-off notes that reached Mythos team seats caused no rotations; the seats ran to compaction instead. Off for Fable/Mythos (r025) seats, as STANDARD has it for r025 teammates; the Opus seats keep the workflow's 300k (the same rule as config/examples/max-measured.overlay.json)"
+    },
+    {
+      "id": "workflow-markers",
+      "when": { "agentType": "^hunter-" },
+      "set": { "shape.bash.markers": ["POC:", "CONTROL:", "PATHCHECK:", "SAFETY-STOP:", "DONE R", "HANDOFF R"] },
+      "basis": "the workflow's verifiers, critics and finders print the same marker lines (G5): a spill preview keeps them"
+    },
+    {
+      "id": "agent-connectors-0.4.6",
+      "when": { "kind": ["subagent-oneshot", "subagent-resumed", "subagent-background", "teammate"] },
+      "set": { "prefix.agentConnectors": "drop-unmentioned" },
+      "grade": "P+D",
+      "basis": "0.4.1 item 1, STANDARD's rule until 0.4.6, now opt-in (the probe runs of this project): agents called an mcp__ tool never in a set of long multi-agent sessions, and no spawn text named a connector; leaving the claude.ai connectors out of an agent saves about 1.1k tokens on its first request and 1.8k on each later one (0.28% of the total). Main is never touched"
+    }
+  ]
+}

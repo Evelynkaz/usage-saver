@@ -1,0 +1,1 @@
+- File contents just read are not restated or summarised before the next step.

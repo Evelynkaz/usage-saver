@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "description": "keep-window overlay (0.5.0): gives back 0.4.6 STANDARD's compaction window. STANDARD 0.5.0 no longer sets CLAUDE_CODE_AUTO_COMPACT_WINDOW; on 0.4.6 it was 433000, and 333000 for a main model of price class r10 without agent teams (agent teams on: the teammate window of the long-agent classes, 433000). Put it on top of profile standard (or safe) as <data>/policy.json, or add its two rules to your own policy.json with /usage-saver:profile set-cell window.tokens=433000 --id keep-window-0.4.6 and /usage-saver:profile set-cell --class r10 window.tokens=333000 --id keep-window-0.4.6-r10. It brings back the windows the one-round wait after a tool round, the cut after the reply, the cold cut and a stub rule (compaction.onAuto stub) were built on; without a window they act at Claude Code's own point (about 967k on 1M-context models, 167k on 200K models). Undo: delete the two rules.",
+  "rules": [
+    {
+      "id": "keep-window-0.4.6",
+      "when": {},
+      "set": { "window.tokens": 433000 },
+      "grade": "D",
+      "basis": "0.4.6 STANDARD base value: replay D sim 400k = 14% here, 21% all data; on the long-session replay (team run) the window was nearly all of the estimated saving (replay estimate). No teams condition: a cell's teams is null when the variable is unset"
+    },
+    {
+      "id": "keep-window-0.4.6-r10",
+      "when": { "class": ["r10"] },
+      "set": { "window.tokens": 333000 },
+      "grade": "D",
+      "basis": "0.4.6 r10-window: on 0.1x-read models 300k beats 400k (Sonnet 5: 41.7% vs 36.2%; Opus 4.8: 11.7% vs 10.4%); break-even 21 requests (replay estimates)"
+    }
+  ]
+}

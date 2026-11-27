@@ -1,0 +1,6 @@
+{"v":1,"session":"b5000000-0000-4000-8000-000000000001","load":"L1","t":"spawn","ts":"2026-11-23T10:00:19.000Z","agent":"a1","kind":"subagent-oneshot","agentType":"general-purpose","model":"claude-fable-5-2","promptChars":1000,"windows":7,"sharedWindows":0,"sharedChars":0}
+{"v":1,"session":"b5000000-0000-4000-8000-000000000001","load":"L1","t":"spawn","ts":"2026-11-23T10:00:49.000Z","agent":"atm","kind":"teammate","name":"m1-zone","model":"claude-haiku-5-5","promptChars":1100,"windows":7,"sharedWindows":5,"sharedChars":640}
+{"v":1,"session":"b5000000-0000-4000-8000-000000000001","load":"L1","t":"req","ts":"2026-11-23T10:00:20.000Z","start":1795428020000,"agent":"a1","kind":"subagent-oneshot","effort":"xhigh","model":"claude-fable-5-2","in":2,"cr":0,"cw":30000,"out":400,"think":null,"uses":[]}
+{"v":1,"session":"b5000000-0000-4000-8000-000000000001","load":"L1","t":"limits","ts":"2026-11-23T10:00:15.000Z","rate":[{"kind":"five_hour","pct":10}],"usd":0.5}
+{"v":1,"session":"b5000000-0000-4000-8000-000000000001","load":"L1","t":"limits","ts":"2026-11-23T11:11:40.000Z","rate":[{"kind":"five_hour","pct":12.5},{"kind":"seven_day","pct":3}],"usd":1.25}
+{"v":1,"session":"b5000000-0000-4000-8000-000000000001","load":"L1","t":"end","ts":"2026-11-23T11:13:20.000Z","reason":"other","records":6,"dropped":3,"failedWrites":1,"tripped":false}

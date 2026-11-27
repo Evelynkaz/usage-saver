@@ -1,0 +1,29 @@
+{
+  "description": "usage-saver: session switches (compaction window, token countdown, suggestion and recap forks, subagent cache TTL; mod session.start, checked by an async SessionStart heartbeat hook), C1 rules text by policy cell (SessionStart for the main session and after an agent's compaction, SubagentStart for subagents and teammates; once per agent, again after its compaction; PreCompact notes a subagent's compaction), B3 entry shaping for every agent kind and the main session (PostToolUse Bash: lossless spill above the policy cell's threshold into the session scratchpad with head, marker lines, evidence, stderr head and tail and tail, and noise folding; source views never trimmed; mod tool.call: a whole-file Read of a large document gets its head and an outline in one round trip; PreToolUse Read: v0.2.1's outline refusal as the hooks-only fallback, off by default), C5 spawn guard (PreToolUse Agent); the agent records for model targeting in the mod; telemetry v2 (mod per-request, spawn, limits and end records; PreCompact compaction records; an async SubagentStop hook counting the engine's hidden forks); B9 agent ledger and lifecycle advice in the mod (stale-wake line on SendMessage, opt-in refuse-once, before-lapse and rotation lines, spawn-size note, a one-time context note to a running agent; /usage-saver:agents, :handoff, :audit served without a shell); B9b keep-alive in the mod (an interactive main loop's idle cache renewed by one tool-less fork shortly before it lapses: at most 2 per idle period, 4 on Opus/Sonnet 5.5, from 50k tokens, stopped by the person typing, usage at 90% (70% when the figures are over 15 min old; none over 65 min), a per-session budget, a daily cap per data folder and a cost gate; subagents the lead woke before from 200k, by an agent fork whose tool calls are refused; never claude -p, never teammates); B9c cold-time cut (STRONG: the interactive main loop's old tool results stubbed when the person returns after its cache lapsed; opt-in for resumed subagents); 0.4.0 re-attach after a native compaction (UserPromptSubmit notes the user's negative / constraint sentences; SessionStart with source compact re-attaches them and the project keep-file, never after a stub answer).",
+  "modules": ["./mod.mjs"],
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.mjs", "session-start"], "timeout": 10 } ] },
+      { "hooks": [ { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.mjs", "mod-check"], "timeout": 30, "async": true } ] }
+    ],
+    "SubagentStart": [
+      { "hooks": [ { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.mjs", "subagent-start"], "timeout": 10 } ] }
+    ],
+    "SubagentStop": [
+      { "hooks": [ { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.mjs", "subagent-stop"], "timeout": 10, "async": true } ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.mjs", "prompt-submit"], "timeout": 10 } ] }
+    ],
+    "PreCompact": [
+      { "hooks": [ { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.mjs", "compact"], "timeout": 10 } ] }
+    ],
+    "PreToolUse": [
+      { "matcher": "Read", "hooks": [ { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.mjs", "pre-read"], "timeout": 10 } ] },
+      { "matcher": "Agent|Task", "hooks": [ { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.mjs", "pre-agent"], "timeout": 10 } ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.mjs", "post-bash"], "timeout": 15 } ] }
+    ]
+  }
+}

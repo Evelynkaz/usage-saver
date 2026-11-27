@@ -1,0 +1,1 @@
+- Very long command output is saved to a file; a search or a ranged Read of that file replaces re-running the command.

@@ -1,0 +1,6 @@
+- An existing JSON, CSV or other data file is corrected in place (Edit, or a short command such as jq or sed); writing the whole file again re-sends every unchanged line.
+- A script that runs more than once is saved to a file once and re-run with arguments; a change to it is an edit to that file, not a second copy in the command.
+- The Bash description field is optional.
+- One-off analysis scripts need no comments, docstrings or argument parsing; deliverable code keeps its normal standard.
+- Notes state each fact once with its evidence path; text that is already in a file is cited by path and line, not pasted again.
+- Code or file content already written in a tool call or a file is referred to by path and line in replies, not repeated.

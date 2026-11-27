@@ -1,0 +1,2 @@
+- Several agents of one type started with the shared brief first and byte-identical, and the per-agent part last, share one cached prefix.
+- Each message to the lead wakes it and re-reads its context: one complete message when the part is done costs less than progress or acknowledgement messages.

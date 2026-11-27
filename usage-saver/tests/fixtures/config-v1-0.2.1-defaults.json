@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "disabled": false,
+  "agentRegex": "^hunter-finder$",
+  "targetModelRegex": "mythos",
+  "inject": {
+    "enabled": true,
+    "oncePerAgent": true,
+    "text": "",
+    "textFile": ""
+  },
+  "outline": {
+    "enabled": true,
+    "minLines": 400,
+    "minChars": 24000,
+    "maxFileBytes": 16777216,
+    "maxEntries": 120,
+    "include": [
+      "{configDir}/skills/**/*.md",
+      "{configDir}/skills/**/*.json",
+      "{workspace}/**/*.md",
+      "**/report-schema.json",
+      "**/coverage-ledger.json",
+      "**/findings.json"
+    ],
+    "excludeDirs": ["src", "src-latest", "re", "bin"]
+  },
+  "spill": {
+    "enabled": true,
+    "tools": ["Bash"],
+    "minChars": 12000,
+    "headLines": 40,
+    "tailLines": 30,
+    "maxLineChars": 400,
+    "maxEvidenceLines": 150,
+    "maxEvidenceChars": 8000,
+    "maxMarkerLines": 100,
+    "maxMarkerChars": 6000,
+    "dir": "",
+    "useScratch": true,
+    "retentionDays": 14,
+    "persisted": {
+      "enabled": true,
+      "headLines": 5,
+      "tailLines": 5,
+      "maxLineChars": 200,
+      "maxEvidenceLines": 20,
+      "maxEvidenceChars": 1100,
+      "maxMarkerLines": 8,
+      "maxMarkerChars": 500,
+      "maxFileBytes": 67108864
+    }
+  },
+  "effort": {
+    "profile": "lean",
+    "agentRegex": "",
+    "modelRegex": "mythos",
+    "from": ["xhigh", "max"],
+    "to": "high"
+  },
+  "spawnGuard": {
+    "enabled": true,
+    "tools": ["Agent", "Task"],
+    "genericTypes": ["general-purpose", "claude", ""],
+    "agentNameRegex": "hunter-[a-z][a-z0-9-]*",
+    "requireDefinitionFile": true
+  },
+  "stats": {
+    "pricesPerMTok": {
+      "claude-mythos-5-2": { "input": 8, "output": 40, "cacheWrite5m": 10, "cacheWrite1h": 16, "cacheRead": 0.2 },
+      "claude-opus-5-5": { "input": 4, "output": 20, "cacheWrite5m": 5, "cacheWrite1h": 8, "cacheRead": 0.2 },
+      "claude-sonnet-5-5": { "input": 2, "output": 10, "cacheWrite5m": 2.5, "cacheWrite1h": 4, "cacheRead": 0.1 }
+    }
+  }
+}

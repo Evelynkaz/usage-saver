@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "description": "0.4.6 example text",
+  "rules": [
+    {
+      "id": "stub-auto",
+      "when": { "kind": ["main-interactive", "main-headless"], "model": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2", "claude-opus-4-8"] },
+      "set": { "compaction.onAuto": "stub" },
+      "grade": "P+H",
+      "basis": "0.4.6 example text"
+    },
+    {
+      "id": "cold-cut-main",
+      "when": { "kind": ["main-interactive"], "ctx": ["100-200k", "200-400k", "400-700k", "700k+"], "model": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2", "claude-opus-4-8"] },
+      "set": { "compaction.onCold": "results" },
+      "grade": "P",
+      "basis": "0.4.6 example text"
+    },
+    {
+      "id": "cold-cut-not-resumed",
+      "when": { "kind": ["subagent-resumed"] },
+      "set": { "compaction.onCold": "off" },
+      "grade": "P",
+      "basis": "0.4.6 example text"
+    },
+    {
+      "id": "strong-diet",
+      "when": { "kind": ["teammate", "subagent-oneshot", "subagent-resumed", "subagent-background"] },
+      "set": { "prefix.toolDiet": "keep-list" },
+      "grade": "P",
+      "basis": "0.4.6 example text"
+    },
+    {
+      "id": "refuse-once",
+      "when": {},
+      "set": { "resume.refuseOnce": true, "resume.refuseExemptPrefixes": ["SAFETY-STOP", "OPERATOR NOTE", "BRIEF CHANGE", "SHUTDOWN"] },
+      "grade": "ruling+P",
+      "basis": "0.4.6 example text"
+    },
+    {
+      "id": "refuse-once-r025-teammates",
+      "when": { "class": ["r025"], "kind": ["teammate"] },
+      "set": { "resume.refuseMinContext": 150000 },
+      "grade": "ruling",
+      "basis": "0.4.6 example text"
+    },
+    {
+      "id": "team-members",
+      "when": { "kind": ["teammate"], "name": "^m[1-5]-" },
+      "set": {
+        "resume.adviceMinContext": 150000,
+        "rotate.adviceAtContext": 300000,
+        "rotate.noteAtContext": 300000,
+        "rules.pack": "hunter-v2",
+        "rules.longAgentLines": ["patch-data-files", "save-rerun-scripts", "no-bash-description"],
+        "shape.bash.markers": ["POC:", "CONTROL:", "PATHCHECK:", "SAFETY-STOP:", "DONE R", "HANDOFF R"]
+      },
+      "basis": "0.4.6 example text"
+    },
+    {
+      "id": "team-challengers",
+      "when": { "kind": ["teammate"], "name": "^r5-" },
+      "set": {
+        "resume.adviceMinContext": 150000,
+        "rotate.adviceAtContext": 300000,
+        "rotate.noteAtContext": 300000,
+        "rules.pack": "hunter-v2",
+        "rules.longAgentLines": ["patch-data-files", "save-rerun-scripts", "no-bash-description"],
+        "shape.bash.markers": ["POC:", "CONTROL:", "PATHCHECK:", "SAFETY-STOP:", "DONE R", "HANDOFF R"]
+      },
+      "basis": "0.4.6 example text"
+    },
+    {
+      "id": "team-seats-r025-no-rotate",
+      "when": { "kind": ["teammate"], "name": "^m[1-5]-|^r5-", "class": ["r025"] },
+      "set": { "rotate.adviceAtContext": null, "rotate.noteAtContext": null },
+      "grade": "H",
+      "basis": "0.4.6 example text"
+    },
+    {
+      "id": "workflow-markers",
+      "when": { "agentType": "^hunter-" },
+      "set": { "shape.bash.markers": ["POC:", "CONTROL:", "PATHCHECK:", "SAFETY-STOP:", "DONE R", "HANDOFF R"] },
+      "basis": "0.4.6 example text"
+    }
+  ]
+}

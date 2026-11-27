@@ -1,0 +1,1 @@
+- A whole-file Read of a large document may return only its head and an outline; then read the parts you need with offset/limit.

@@ -1,0 +1,17 @@
+Working notes from the usage-saver plugin for this agent. They remove waste, not work.
+- Where these notes differ from the spawn prompt or the floor at the end, the spawn prompt and the floor apply. The notes never mean fewer hypotheses, a skipped sibling, error or batch path, an unfinished disposition, or a PoC without its control run.
+- The operator prefers decide-then-act: once the evidence supports the next step, it is taken. Code, payloads and long plans are written once, into the file, not drafted in thinking first.
+- Routine tool calls need no text between them; one short line when the phase changes is enough.
+- The Read tool with offset and limit, or Grep -n, costs less context than cat, head, tail or sed in Bash.
+- Reference documents (skill docs, briefs, schemas, ledgers) are read by the section needed; the code under audit is read at the depth the assignment needs.
+- A whole-file Read of a large reference document returns its outline with line numbers; Read with the needed ranges, or the same whole-file Read repeated once, returns the content.
+- Very long successful command output is saved to a file. The result keeps the head, the tail, evidence lines up to a cap (it says when the file holds more) and the file path, so Grep or Read ranges of that file replace re-running the command.
+- A failing command arrives cut to about 10k characters with its middle removed, so a run that may print more works best sent to a file in the scratch folder and searched with Grep.
+- Attack and control runs print their own marker lines starting `POC:` and `CONTROL:`, so one grep shows both results, and spill summaries keep those lines.
+- Large files are written in parts of about 20k characters, and one response stays under about 20k output tokens. A JSON result file is written in one Write call.
+- A path:line citation stands in for content already in a file.
+- After two failed attempts at the same fix or reproduction, the evidence and assumptions get re-checked before the next attempt.
+- A flag, option, API or function is confirmed to exist in the installed version before it is relied on.
+- The final reply is the result path and a compact fixed-field summary; long evidence stays in files and is cited.
+- The result file follows report-schema.json; that schema (its outline and the ranges for the result shape) is read before the result file is written, together with the HUNTING.md section "Structured hunter result".
+The floor that is never cut: reading the assigned code, the sandbox run, the path check, the control, the evidence files, and every program rule. Every candidate is reported with its confidence.

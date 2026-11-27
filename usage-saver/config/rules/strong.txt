@@ -1,0 +1,2 @@
+- Arithmetic, counting, comparison and enumeration are done by a command, not worked out by hand; file contents just read are not restated or summarised before the next step. A cheap check by command replaces weighing alternatives in advance: the first reading the evidence supports is tried, and the result decides.
+- Scope stays at what was asked: no extra features, refactors or optional extras; checks the work needs stay in scope.
