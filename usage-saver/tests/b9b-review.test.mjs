@@ -22,6 +22,8 @@ const ENV = { USAGE_SAVER_DATA_DIR: '/data', HOME: '/hm/u' };
 const INTERACTIVE = Object.freeze({ cwd: '/w', surface: 'terminal', isInteractive: true });
 const LOW_RATE = [{ kind: 'five_hour', percentUsed: 12 }];
 const STRONG = JSON.stringify({ version: 2, profile: 'strong', keepalive: { maxPingsPerSession: 0 } });
+// the cold-cut tests whose subject is not the step guard: STRONG with the guard off (their window is the profile's own)
+const STRONG_NG = JSON.stringify({ version: 2, profile: 'strong', keepalive: { maxPingsPerSession: 0 }, window: { stepGuard: 'off' } });
 const usage = (ctx, ttl = '1h') => ({ input_tokens: 10, cache_read_input_tokens: ctx - 1010, cache_creation_input_tokens: 1000, [ttl === '1h' ? 'ephemeral_1h_input_tokens' : 'ephemeral_5m_input_tokens']: 1000, output_tokens: 5 });
 const settle = () => new Promise((r) => setTimeout(r, 25));
 
@@ -374,7 +376,7 @@ test('F6: the cold test runs from the latest of the last request\'s start, its e
 // ---------------------------------------------------------------- F7
 
 test('F7: a pending cut older than PENDING_MS is restored at any loop\'s request; a stale cut or a failed restore makes the compaction hook restore and skip an auto check the lowered window raised (a big loop goes on as usual)', async () => {
-  const a = setup({ files: { '/data/config.json': STRONG } });
+  const a = setup({ files: { '/data/config.json': STRONG_NG } });
   await start(a);
   const own = windowSets(a)[0];
   await turn(a, { ctx: 130000 });
@@ -387,7 +389,7 @@ test('F7: a pending cut older than PENDING_MS is restored at any loop\'s request
   assert.equal(windowSets(a).at(-1), own, 'another loop\'s request restored the stale cut');
   assert.ok(modLines(a.st, a.f.written).some((x) => x.action === 'cold-restored' && x.why === 'stale'));
   // A stale cut asked by the compaction hook: restored, a small loop's auto check skipped.
-  const b = setup({ files: { '/data/config.json': STRONG } });
+  const b = setup({ files: { '/data/config.json': STRONG_NG } });
   await start(b);
   await turn(b, { ctx: 130000 });
   now = T0 + 2 * H;
@@ -402,7 +404,7 @@ test('F7: a pending cut older than PENDING_MS is restored at any loop\'s request
   assert.ok(modLines(b.st, b.f.written).some((x) => x.action === 'cold-skip' && x.reason === 'stale-window'));
   // A failed restore kept for a retry: the next auto check restores; a loop past the plugin's own firing point is
   // compacted as usual (never held below its real limit).
-  const c = setup({ files: { '/data/config.json': STRONG } });
+  const c = setup({ files: { '/data/config.json': STRONG_NG } });
   await start(c);
   await turn(c, { ctx: 130000 });
   now = T0 + 2 * H;

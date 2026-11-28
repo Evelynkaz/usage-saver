@@ -63,7 +63,7 @@ async function report(events) {
   r.keepalive = acc.keepaliveCounters(events);
   return stats.formatReport(r);
 }
-const kaLine = (text) => text.split('\n').find((l) => l.includes('keep-alive'));
+const kaLine = (text) => text.split('\n').find((l) => l.includes('  keep-alive: '));
 
 // public copy: test removed (it needs a fixture that is not part of the public copy)
 

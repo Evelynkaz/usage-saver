@@ -99,11 +99,11 @@ test('FF T23 `cell --kind teammate --name m2-z1 --model claude-mythos-5-2 --hunt
   assert.doesNotMatch(on.out, /^note: --hunter/m);
   assert.match(on.out, /rules\.pack\s+hunter-v2\s+standard:hunter-team-members/);
   // show names the state and the guard without a pattern
-  assert.match(run(['show']).out, /C5 guard: +on/, 'pack on: the guard has its pattern');
+  assert.match(run(['show']).out, /guard: +on/, 'pack on: the guard has its pattern');
   fs.rmSync(cfgFile());
   const show = run(['show']).out;
   assert.match(show, /^hunter pack off: \/usage-saver:profile pack hunter on/m);
-  assert.match(show, /C5 guard: +off \(no name pattern; the hunter pack sets one\)/);
+  assert.match(show, /guard: +off \(no name pattern; the hunter pack sets one\)/);
 });
 
 test('F7 `set-cell --hunter true` with the pack off writes the rule and says it cannot match until the pack is on; with the pack on it says nothing of the kind', () => {
@@ -119,8 +119,8 @@ test('F7 `set-cell --hunter true` with the pack off writes the rule and says it 
 
 test('F8 `show` names the hunter pack in the C1 line only while it is on', () => {
   const off = run(['show']);
-  assert.match(off.out, /C1 rules: +on \(built-in by cell: level lite \/ full \/ strong \(config\/rules\/\); main session/);
+  assert.match(off.out, /rules: +on \(built-in by cell: level lite \/ full \/ strong \(config\/rules\/\); main session/);
   assert.doesNotMatch(off.out, /the hunter pack v2/);
   assert.equal(run(['pack', 'hunter', 'on']).code, 0);
-  assert.match(run(['show']).out, /C1 rules: +on \(built-in by cell: level lite \/ full \/ strong \(config\/rules\/\), the hunter pack v2, \d+ chars; main session/);
+  assert.match(run(['show']).out, /rules: +on \(built-in by cell: level lite \/ full \/ strong \(config\/rules\/\), the hunter pack v2, \d+ chars; main session/);
 });

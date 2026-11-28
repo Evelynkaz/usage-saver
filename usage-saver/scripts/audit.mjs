@@ -104,7 +104,7 @@ export function buildAudit(rep, prices) {
     const heuristic = longKinds.length ? '1h' : '5m';
     advice.push({
       topic: 'ttl',
-      text: `subagent cache lifetime ${cheaper} would have cost less for this session's agents${cheaper !== heuristic ? ` (note: with ${longKinds.join(' and ')} agents the rule of thumb is ${heuristic}; decide on more than one session)` : ''}; set it yourself (settings subagentPromptCacheTtl, or CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL) - the plugin never changes it`,
+      text: `subagent cache lifetime ${cheaper} would have cost less for this session's agents${cheaper !== heuristic ? ` (note: ${longKinds.length ? `with ${longKinds.join(' and ')} agents` : 'with no teammates or resumed subagents'} the rule of thumb is ${heuristic}; decide on more than one session)` : ''}; set it yourself (settings subagentPromptCacheTtl, or CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL) - the plugin sets it only where a rule asks for it (ttl.session: the standard profile's rule with agent teams on; ttl.main) and never over a value you set`,
       data: `replay of ${replay.agents} agent${replay.agents === 1 ? '' : 's'}: all-5m ${usd(replay['5m'])} (${replay.misses['5m']} misses) vs all-1h ${usd(replay['1h'])} (${replay.misses['1h']} misses) for cache reads and writes; writes seen: 5m ${ttlSeen['5m']}, 1h ${ttlSeen['1h']} requests`,
     });
   }
@@ -113,7 +113,7 @@ export function buildAudit(rep, prices) {
     advice.push({
       topic: 'lapse',
       text: 'wakes of idle agents whose cache had lapsed cost more than successors started from a handoff would have: declare a handoff file in spawn prompts ("Handoff file: <path>"), follow the stale-wake lines, or turn refuse-once on (/usage-saver:profile set resume.refuseOnce true)',
-      data: `${lp.wakes} lapsed wakes wrote ${num(lp.rewritten)} tokens again, ${usd(lp.wakeUsd)} over a cache hit, vs ${usd(lp.successorUsd)} for successors (80k each); the mod gave ${ad.staleWake} stale-wake lines and ${ad.refused} refusals`,
+      data: `${lp.wakes} lapsed wakes wrote ${num(lp.wakeRewritten)} tokens again, ${usd(lp.wakeUsd)} over a cache hit, vs ${usd(lp.successorUsd)} for successors (80k each); the mod gave ${ad.staleWake} stale-wake lines and ${ad.refused} refusals`,
     });
   }
   const above = lc.ctxBands ? lc.ctxBands.above400kShare : null;
@@ -127,7 +127,37 @@ export function buildAudit(rep, prices) {
   if (prefix.main && prefix.main.median > 40000 && !dietSum.deferred.length) {
     advice.push({ topic: 'prefix', text: 'the main session started with a large prefix and no tool deferral (tool search off, the safe profile or your own prefix.toolDiet)', data: `main first request ${num(prefix.main.median)} tokens` });
   }
-  return { session: rep.sessionId, sessions: rep.sessions, source: rep.source, totals: rep.totals, prefix, diet: dietSum, window, windowSeen, switches, respected, ttlSeen, replay, lifecycle: { lapses: lp, above400kShare: above, compactions: lc.compactions ? { transcript: lc.compactions.transcript, byTrigger: lc.compactions.byTrigger } : null }, advice: ad, recommendations: advice, notes: rep.notes || [] };
+  return { session: rep.sessionId, sessions: rep.sessions, source: rep.source, totals: rep.totals, prefix, diet: dietSum, window, windowSeen, switches, respected, ttlSeen, replay, lifecycle: { lapses: lp, above400kShare: above, compactions: lc.compactions ? { transcript: lc.compactions.transcript, byTrigger: lc.compactions.byTrigger } : null }, advice: ad, recommendations: advice, notes: rep.notes || [], ...(rep.opportunity ? { opportunity: rep.opportunity } : {}) };
+}
+
+// The sections of what could still be recovered (never a saving; estimates with their range, n/a where a model has no price): each
+// only where its facts have data, each with a `data:` line of counts.
+export function opportunitySections(opp) {
+  if (!opp || !opp.facts) return [];
+  const f = opp.facts;
+  const out = [];
+  const byCheck = (list, check) => (list || []).find((r) => r.check === check);
+  const section = (title, rows, data) => {
+    out.push('', `${title}:`);
+    for (const r of rows) {
+      out.push(`  ${r.detail}`);
+      if (r.fix) out.push(`    to change: ${r.fix}`);
+    }
+    out.push(`  data: ${data}`);
+  };
+  if (f.idle && f.idle.qualifying > 0) section('Idle compaction', [byCheck(opp.rows, 'idle compaction')].filter(Boolean), `${f.idle.qualifying} long breaks, ${f.idle.fired} with a compaction, ${f.idle.unfired} without, ${f.idle.unpriced} without a price; minimum context ${num(f.idle.minTokens)} tokens`);
+  if (f.ttl && (f.ttl.count > 0 || f.ttl.longToolCalls.count > 0)) {
+    const r = byCheck(opp.rows, 'cache lifetime');
+    const tool = f.ttl.longToolCalls.count > 0 ? [{ detail: `${f.ttl.longToolCalls.count} request${f.ttl.longToolCalls.count === 1 ? '' : 's'} came back after a tool call longer than the cache lifetime in force${f.ttl.longToolCalls.rewriteUsd !== null ? ` and wrote the context again (about ${usd(f.ttl.longToolCalls.rewriteUsd)}, estimate)` : ''}` }] : [];
+    section('Cache lifetime and long tool calls', [...(r ? [r] : []), ...tool], `${f.ttl.requests5m} main-loop requests on a 5-minute cache, ${f.ttl.count} came back after more than 5 minutes, ${f.ttl.longToolCalls.count} after a long tool call`);
+  }
+  const settings = (opp.rows || []).filter((r) => ['tool search', 'prompt caching', 'auto-compaction', 'output caps'].includes(r.check));
+  if (settings.length) section('Settings that cost money', settings, `${settings.length} setting${settings.length === 1 ? '' : 's'}: ${settings.map((r) => r.check).join(', ')}`);
+  if (f.start && f.start.sessions > 0) section('Start prefix', [byCheck(opp.info, 'start prefix')].filter(Boolean), `${f.start.sessions} main sessions, median ${num(f.start.medianTokens)} tokens, largest ${num(f.start.maxTokens)}`);
+  if (f.cold && f.cold.returns > 0) section('Cold returns', [byCheck(opp.info, 'cold returns')].filter(Boolean), `${f.cold.returns} returns after the cache lapsed, ${f.cold.cheaperAtOnce} where compacting first was cheaper, ${f.cold.unpriced} without a price`);
+  if (f.sessionLength) section('Session length', [{ detail: f.sessionLength }], `largest context ${num(f.start && f.start.maxContext)} tokens`);
+  if (f.headless && f.headless.withPrevious > 0) section('Headless runs', [byCheck(opp.info, 'headless runs')].filter(Boolean), `${f.headless.runs} runs, ${f.headless.under4} under 4 minutes after the previous one, ${f.headless.from4to60} from 4 to 60, ${f.headless.over60} over 60`);
+  return out;
 }
 
 export function formatAudit(a) {
@@ -152,10 +182,11 @@ export function formatAudit(a) {
   L.push('');
   L.push('Lifecycle:');
   const lp = a.lifecycle.lapses;
-  if (lp) L.push(`  cache lapses ${lp.count} (wakes of an idle agent ${lp.wakes}): ${num(lp.rewritten)} tokens written again, ${usd(lp.usd)} over a hit; the wakes ${usd(lp.wakeUsd)} vs ${usd(lp.successorUsd)} for successors`);
+  if (lp) L.push(`  cache lapses ${lp.count} (wakes of an idle agent ${lp.wakes}${lp.returns > 0 ? `, your returns after the cache lapsed ${lp.returns}` : ''}): ${num(lp.rewritten)} tokens written again, ${usd(lp.usd)} over a hit${lp.wakes > 0 ? `; the wakes ${usd(lp.wakeUsd)} vs ${usd(lp.successorUsd)} for successors` : ''}${lp.returns > 0 ? `; your returns ${usd(lp.returnUsd)}` : ''}`);
   L.push(`  requests above 400k: ${pct(a.lifecycle.above400kShare)}${a.lifecycle.compactions ? ` · compactions ${a.lifecycle.compactions.transcript}` : ''}`);
   const ad = a.advice;
   L.push(`  advice given: stale-wake ${ad.staleWake} · refusals ${ad.refused} (then: ${Object.entries(ad.followups).map(([k, v]) => `${k} ${v}`).join(', ') || '-'}) · notes ${ad.notesQueued}/${ad.notes} · before-lapse ${ad.beforeLapse} · rotate ${ad.rotate} · spawn-size ${ad.spawnSize} · handoff files ${ad.handoffDeclared}, successor prompts printed ${ad.handoffCommand}`);
+  L.push(...opportunitySections(a.opportunity));
   L.push('');
   L.push('Advice:');
   if (!a.recommendations.length) L.push('  none: nothing in this session crosses an advice threshold');

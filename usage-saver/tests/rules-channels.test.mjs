@@ -311,6 +311,8 @@ test('a broken user config or policy.json, or a missing rule text: nothing is se
   write(path.join(data, 'config.json'), '{broken');
   assert.deepEqual(subagentStart({ agent_id: 'e1' }), {});
   assert.equal(readEvents(data).filter((e) => e.component === 'error').at(-1).action, 'rules-blocked');
+  // round X3 (Y3): the reason speaks to the user, not "the user"
+  assert.equal(readEvents(data).filter((e) => e.component === 'error').at(-1).reason, 'your config could not be read or parsed');
   fs.rmSync(path.join(data, 'config.json'));
   write(path.join(data, 'policy.json'), '{"rules":[{"id":"x","when":{},"set":{"effort.level":"low"}}]}');
   assert.deepEqual(subagentStart({ agent_id: 'e2' }), {}, 'a policy that names effort is rejected whole: nothing is sent');

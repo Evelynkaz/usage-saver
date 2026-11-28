@@ -17,12 +17,19 @@ import * as lc from '../lib/lifecycle.mjs';
 
 // The only environment names the mod may ever set (PLAN A3); each needs its own literal call.
 // 0.4.0: CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES (item 1) and the one hard-rule exception (item 2).
-export const ENV_ALLOWLIST = ['CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_CODE_TOTAL_TOKENS_REMINDER', 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION', 'CLAUDE_CODE_ENABLE_AWAY_SUMMARY', 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', 'CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES', 'CLAUDE_CODE_MODEL_CAPABILITIES'];
-// SPEC-0.4.0 hard rule: CLAUDE_CODE_MODEL_CAPABILITIES stays forbidden except this exact value, written only when
-// the variable is unset (kept here independently of lib/lifecycle.mjs HARD_RULE_EXCEPTION).
-export const HARD_RULE_EXCEPTION = Object.freeze({ name: 'CLAUDE_CODE_MODEL_CAPABILITIES', value: '-mid_conv_system' });
-// A forbidden-named set is allowed only as the exception, name and value exactly.
-export const forbiddenOk = (name, value) => !FORBIDDEN_ENV.test(name) || (name === HARD_RULE_EXCEPTION.name && value === HARD_RULE_EXCEPTION.value);
+export const ENV_ALLOWLIST = ['CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_CODE_TOTAL_TOKENS_REMINDER', 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION', 'CLAUDE_CODE_ENABLE_AWAY_SUMMARY', 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES', 'CLAUDE_CODE_MODEL_CAPABILITIES', 'SLASH_COMMAND_TOOL_CHAR_BUDGET'];
+// The hard rule's two NAMED exceptions (kept here independently of lib/lifecycle.mjs HARD_RULE_EXCEPTIONS), each written only
+// when the variable is unset and only with a value that passes its own check:
+//   CLAUDE_CODE_MODEL_CAPABILITIES   exactly -mid_conv_system (SPEC 0.4.0: drops only the mid-conversation system rows capability)
+//   SLASH_COMMAND_TOOL_CHAR_BUDGET   an integer 8000..200000 as a string (0.5.0 ruling L3: the skill listing's character budget)
+export const HARD_RULE_EXCEPTIONS = Object.freeze([
+  Object.freeze({ name: 'CLAUDE_CODE_MODEL_CAPABILITIES', value: '-mid_conv_system', allows: (v) => v === '-mid_conv_system', reason: 'drops the mid-conversation system rows capability only' }),
+  Object.freeze({ name: 'SLASH_COMMAND_TOOL_CHAR_BUDGET', value: '12000', allows: (v) => /^[1-9][0-9]{3,5}$/.test(v) && Number(v) >= 8000 && Number(v) <= 200000, reason: 'the character budget of the skill listing, not a thinking, effort or model setting' }),
+]);
+// The first exception (the tests of 0.4.0 name it); `value` is its one value.
+export const HARD_RULE_EXCEPTION = HARD_RULE_EXCEPTIONS[0];
+// A forbidden-named set is allowed only as one of the exceptions, name exactly and value passing that exception's check.
+export const forbiddenOk = (name, value) => !FORBIDDEN_ENV.test(name) || HARD_RULE_EXCEPTIONS.some((x) => name === x.name && typeof value === 'string' && x.allows(value));
 // Environment names that select or shape a model, effort or thinking: never set by the plugin. Any name
 // with one of these words (ANTHROPIC_MODEL, CLAUDE_CODE_SUBAGENT_MODEL, CLAUDE_CODE_EFFORT_LEVEL,
 // CLAUDE_EFFORT, MAX_THINKING_TOKENS, ...; the 2.1.330 list is tests/fixtures/cc-2.1.330-env-model-effort-thinking.json).

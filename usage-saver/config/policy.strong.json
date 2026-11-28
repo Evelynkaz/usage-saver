@@ -6,9 +6,9 @@
     {
       "id": "strong-window",
       "when": {},
-      "set": { "window.tokens": 433000 },
+      "set": { "window.tokens": 433000, "window.stepGuard": "on" },
       "grade": "D",
-      "basis": "0.5.0: the compaction window left STANDARD and safe and lives here, with 0.4.6's value (replay: D sim 400k = 14% here, 21% all data; on the long-session replay the window was nearly all of the estimated saving). Per-model windows follow in a later work package. No teams condition: a cell's teams is null when the variable is unset, so the one-teammate case comes from the process window choice (agent teams on: the teammate window of the long-agent classes)"
+      "basis": "0.5.0: window.stepGuard on: a model whose requests cost several times more above a prompt size gets its window set just above that size (earlier compaction: a summary request, the conversation replaced by a summary, in exchange for staying under the step; the cell's own window wins when lower). 0.5.0: the compaction window left STANDARD and safe and lives here, with 0.4.6's value (replay: D sim 400k = 14% here, 21% all data; on the long-session replay the window was nearly all of the estimated saving). Per-model windows follow in a later work package. No teams condition: a cell's teams is null when the variable is unset, so the one-teammate case comes from the process window choice (agent teams on: the teammate window of the long-agent classes)"
     },
     {
       "id": "strong-r10-window",

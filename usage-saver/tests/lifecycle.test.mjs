@@ -43,8 +43,8 @@ const hbOf = (f, file = '/data/state/sess-1/mod.json') => JSON.parse(f.written[f
 
 // ---------------------------------------------------------------- pure
 
-test('SWITCHES: the seven allowlisted names, each with a closed value set that the knob values map into', () => {
-  assert.deepEqual([...lc.SWITCH_NAMES], ['CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_CODE_TOTAL_TOKENS_REMINDER', 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION', 'CLAUDE_CODE_ENABLE_AWAY_SUMMARY', 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', 'CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES', 'CLAUDE_CODE_MODEL_CAPABILITIES']);
+test('SWITCHES: the nine allowlisted names, each with a closed value set that the knob values map into', () => {
+  assert.deepEqual([...lc.SWITCH_NAMES], ['CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_CODE_TOTAL_TOKENS_REMINDER', 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION', 'CLAUDE_CODE_ENABLE_AWAY_SUMMARY', 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', 'CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES', 'CLAUDE_CODE_MODEL_CAPABILITIES', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'SLASH_COMMAND_TOOL_CHAR_BUDGET']);
   assert.equal(lc.allowedSwitchValue('CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES', '1'), true);
   for (const v of ['0', 'true', '', 'off']) assert.equal(lc.allowedSwitchValue('CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES', v), false, v);
   for (const sw of lc.SWITCHES) {
@@ -97,7 +97,7 @@ test('decideSwitches: user values in env, settings env, settings keys, modelSett
     { name: 'CLAUDE_CODE_MODEL_CAPABILITIES', value: '-mid_conv_system' },
   ];
   const act = (o) => Object.fromEntries(lc.decideSwitches({ desired, env: {}, settings: {}, windowSource: 'model-default', ...o }).map((d) => [d.name, d.action === 'respect' ? `respect:${d.source}` : d.action]));
-  assert.deepEqual(Object.values(act({})), ['set', 'set', 'set', 'set', 'set', 'set', 'set']);
+  assert.deepEqual(Object.values(act({})), ['set', 'set', 'set', 'set', 'set', 'set', 'set', 'none', 'none']);
   // 0.4.0: the exception is the user's whenever the variable is set at all (env, empty, settings env).
   for (const v of ['', '-mid_conv_system', 'x']) assert.equal(act({ env: { CLAUDE_CODE_MODEL_CAPABILITIES: v } }).CLAUDE_CODE_MODEL_CAPABILITIES, 'respect:env', JSON.stringify(v));
   assert.equal(act({ settings: { env: { CLAUDE_CODE_MODEL_CAPABILITIES: '' } } }).CLAUDE_CODE_MODEL_CAPABILITIES, 'respect:settings env');
@@ -116,7 +116,7 @@ test('decideSwitches: user values in env, settings env, settings keys, modelSett
   for (const src of ['model-default', 'clientdata', 'experiment', 'auto', 'unknown-model']) assert.equal(act({ windowSource: src }).CLAUDE_CODE_AUTO_COMPACT_WINDOW, 'set', `${src} is not the user's`);
   assert.equal(act({ windowSource: lc.UNKNOWN }).CLAUDE_CODE_AUTO_COMPACT_WINDOW, 'unknown');
   assert.equal(act({ windowSource: 42 }).CLAUDE_CODE_AUTO_COMPACT_WINDOW, 'unknown', 'garbage is not a source');
-  assert.deepEqual(Object.values(act({ settings: null })), ['unknown', 'unknown', 'unknown', 'unknown', 'unknown', 'unknown', 'unknown']);
+  assert.deepEqual(Object.values(act({ settings: null })), ['unknown', 'unknown', 'unknown', 'unknown', 'unknown', 'unknown', 'unknown', 'none', 'none']);
   assert.equal(act({ env: { CLAUDE_CODE_TOTAL_TOKENS_REMINDER: lc.UNKNOWN } }).CLAUDE_CODE_TOTAL_TOKENS_REMINDER, 'unknown');
   // A value the user set is logged only in a safe form.
   const d = lc.decideSwitches({ desired, env: { CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: 'sk-ant-secret value with spaces and more' }, settings: {} }).find((x) => x.name === 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL');
@@ -129,7 +129,7 @@ test('decideSwitches on a reload: own values kept, a lost value set again, a cha
   const desired = [{ name: 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', value: '333000' }, { name: 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', value: '1h' }];
   const env = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '433000', CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: 'true', CLAUDE_CODE_ENABLE_AWAY_SUMMARY: '1' };
   const a = Object.fromEntries(lc.decideSwitches({ desired, env, settings: {}, prior, sessionId: 's1' }).map((d) => [d.name, d.action]));
-  assert.deepEqual(a, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: 'kept', CLAUDE_CODE_TOTAL_TOKENS_REMINDER: 're-set', CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: 'respect', CLAUDE_CODE_ENABLE_AWAY_SUMMARY: 'carried', CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: 'carried', CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES: 'carried', CLAUDE_CODE_MODEL_CAPABILITIES: 'carried' }, 'a reload follows the session-start decisions, not a changed policy (433k kept although 333k is asked now; no new TTL)');
+  assert.deepEqual(a, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: 'kept', CLAUDE_CODE_TOTAL_TOKENS_REMINDER: 're-set', CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: 'respect', CLAUDE_CODE_ENABLE_AWAY_SUMMARY: 'carried', CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: 'carried', CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES: 'carried', CLAUDE_CODE_MODEL_CAPABILITIES: 'carried', CLAUDE_CODE_PROMPT_CACHE_TTL: 'carried', SLASH_COMMAND_TOOL_CHAR_BUDGET: 'carried' }, 'a reload follows the session-start decisions, not a changed policy (433k kept although 333k is asked now; no new TTL)');
   const b = Object.fromEntries(lc.decideSwitches({ desired, env, settings: {}, prior, sessionId: 's2', windowSource: 'env' }).map((d) => [d.name, d.action]));
   assert.equal(b.CLAUDE_CODE_AUTO_COMPACT_WINDOW, 'kept', 'after /clear the process still knows its own value');
   assert.equal(b.CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, 'set', 'another session id: a fresh decision for the rest');
@@ -192,8 +192,8 @@ test('session.start (STANDARD, headless Haiku): no window (0.5.0), countdown/sug
   assert.deepEqual(lc.switchesInForce(hb.switches), ALL);
 });
 
-test('session.start (STRONG): the window follows the price class of the main model (Opus 5.5 / Mythos 433k, Haiku and unknown 333k), STANDARD sets none; teams + interactive asks for the 1h TTL', async () => {
-  for (const [model, w] of [['claude-opus-5-5', '433000'], ['claude-mythos-5-2', '433000'], ['claude-fable-5-2', '433000'], ['claude-sonnet-5-5', '433000'], ['claude-haiku-5-5', '333000'], [undefined, '333000']]) {
+test('session.start (STRONG): the window follows the price class of the main model (Opus 5.5 / Mythos 433k; Haiku, the model with a price step, 125k from the step guard), STANDARD sets none; teams + interactive asks for the 1h TTL', async () => {
+  for (const [model, w] of [['claude-opus-5-5', '433000'], ['claude-mythos-5-2', '433000'], ['claude-fable-5-2', '433000'], ['claude-sonnet-5-5', '433000'], ['claude-haiku-5-5', '125000'], [undefined, '125000']]) {
     const f = fake({ env: DATA, model, files: { '/data/config.json': JSON.stringify({ version: 2, profile: 'strong' }) } });
     assert.equal(setNames((await start(fake({ env: DATA, model }), interactive)).sets).CLAUDE_CODE_AUTO_COMPACT_WINDOW, undefined, `standard ${model}`);
     const r = await start(f, interactive);

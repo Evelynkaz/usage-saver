@@ -358,7 +358,9 @@ test('FF stats --vs-off: each loop is replayed at its card window (observed), th
     assert.doesNotMatch(JSON.stringify(v), /NaN|Infinity/);
     if (!v.notEstimated) {
       assert.equal(v.saving.central, Math.round((v.off.central - v.on.central) * 100) / 100, 'the printed figures subtract');
-      assert.ok(v.savingShareRange[0] <= v.savingShare && v.savingShare <= v.savingShareRange[1], 'the share lies inside its printed range');
+      // round B: a saving under half a cent has no share (null, and no range)
+      if (v.savingShare === null) assert.equal(v.savingShareRange, null);
+      else assert.ok(v.savingShareRange[0] <= v.savingShare && v.savingShare <= v.savingShareRange[1], 'the share lies inside its printed range');
       assert.ok(v.saving.lo <= v.saving.central && v.saving.central <= v.saving.hi);
     }
     assert.ok(Math.abs(v.calibration) <= cf.CALIBRATION_MAX, `the replay of what happened fits the bill: ${v.calibration}%`);

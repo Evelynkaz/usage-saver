@@ -245,7 +245,9 @@ test('CO N3: stats gives the counterfactual each session\'s own bill (transcript
     { session: 's2', agent: 'main', totals: { usd: 2 } },
   ] };
   const lim = (session, load, ts, usd) => ({ session, load, ts: new Date(T0 + ts).toISOString(), usd });
-  const records = { limits: [lim('s1', 'l1', 0, 100), lim('s1', 'l1', M, 117), lim('s2', 'l2', 0, 50), lim('s2', 'l2', M, 52.5)], ping: [{ session: 's1', usd: 0.5 }] };
+  // round B: the counter's figure is its top (Claude Code's own estimate), not last minus first: the first readings are 4 and 0.5 (the
+  // first turn's cost), the tops 17 and 2.5: s1 17 - 15 - 0.5 = 1.5, s2 2.5 - 2 = 0.5 (the old readings 100 and 50 made the same figures by subtraction)
+  const records = { limits: [lim('s1', 'l1', 0, 4), lim('s1', 'l1', M, 17), lim('s2', 'l2', 0, 0.5), lim('s2', 'l2', M, 2.5)], ping: [{ session: 's1', usd: 0.5 }] };
   const b = stats.sessionBills({ sessions: ['s1', 's2'], model, records, source: { s1: 'transcript', s2: 'transcript' } });
   assert.deepEqual(b.get('s1'), { actualUsd: 17, transcriptUsd: 15, hiddenUsd: 1.5, pingsUsd: 0.5 });
   assert.deepEqual(b.get('s2'), { actualUsd: 2.5, transcriptUsd: 2, hiddenUsd: 0.5, pingsUsd: 0 });

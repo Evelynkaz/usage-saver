@@ -21,6 +21,8 @@ import * as diet from '../lib/diet.mjs';
 import * as tel from '../lib/telemetry.mjs';
 import * as acc from '../lib/accounting.mjs';
 import * as modelcard from '../lib/modelcard.mjs';
+import * as advice from '../lib/advice.mjs';
+import * as batch from '../lib/batch.mjs';
 import { normalizeModelId } from '../lib/policy.mjs';
 import { splitArgs } from './profile.mjs';
 import * as cf from './counterfactual.mjs';
@@ -50,7 +52,7 @@ export const USAGE = `usage: node stats.mjs [--session <id>] [--since <7d|24h|30
   --legacy        also read the data folder of 0.4.6 (the old plugin name); it is read alone when no new folder exists
   --all-events    count events of every session in "Components", not only the selected ones
 Dollars are list-price estimates (config stats.pricesPerMTok); lever savings are carried-token
-estimates (PLAN 8 D.1) and an upper bound.`;
+estimates and an upper bound.`;
 
 const VIEW_FLAGS = { '--by-agent': 'byAgent', '--by-cell': 'byCell', '--by-model': 'byModel', '--levers': 'levers', '--vs-off': 'vsOff' };
 const VALUE_FLAGS = { '--session': 'session', '--project': 'project', '--transcript': 'transcript', '--data': 'data', '--plugin-data': 'pluginData', '--since': 'since', '--current-session': 'currentSession', '--off-window': 'offWindow' };
@@ -171,11 +173,13 @@ export function unpricedKeys(requests, prices, cards) {
 // a reading: a partial sum would be another selection's figure. A session resumed in a new process restarts the counter:
 // the readings are walked in time order, at each drop the previous reading is added to the total, and the last segment's
 // maximum at the end (the maximum for a counter that only rises, the sum of the segments for one that was reset).
-export function engineEstimate(records, want) {
-  let total = 0;
+// The one rule for the counter: each session's figure (the sum of the tops of its segments), for the sessions that have a reading.
+export function engineBySession(records, want) {
+  const out = new Map();
   for (const sid of want) {
     const xs = records.limits.filter((r) => r.session === sid && typeof r.usd === 'number' && Number.isFinite(r.usd)).sort((a, b) => String(a.ts).localeCompare(String(b.ts))).map((r) => r.usd);
-    if (!xs.length) return null;
+    if (!xs.length) continue;
+    let total = 0;
     let top = xs[0];
     for (const x of xs.slice(1)) {
       if (x < top) {
@@ -183,9 +187,21 @@ export function engineEstimate(records, want) {
         top = x;
       } else top = x;
     }
-    total += top;
+    out.set(sid, total + top);
   }
-  return want.size ? total : null;
+  return out;
+}
+// The counter is a running total of the whole session: a session with any request before `--since` (`startedBefore`, a Set
+// of session ids) holds spend the selection does not, so it gives no figure for the selection.
+const STARTS_INSIDE = 'the selection starts inside the session: the counter holds spend from before --since';
+const anyIn = (set, want) => !!set && [...want].some((s) => set.has(s));
+export function engineEstimate(records, want, startedBefore = null) {
+  if (anyIn(startedBefore, want)) return null;
+  const by = engineBySession(records, want);
+  if (!want.size || by.size < want.size) return null;
+  let total = 0;
+  for (const v of by.values()) total += v;
+  return total;
 }
 
 // ---------------------------------------------------------------- locating sessions
@@ -464,12 +480,12 @@ export function sessionSalts(dirs, sessions, origin) {
 
 const isMain = (a) => a === null || a === undefined || a === '' || a === 'main';
 
-// 0.4.6 item 4b(3): per process (load) of the selected sessions, the rise of the engine's cost counter from its
-// first reading to its last (a list-price estimate that counts every priced response, summary requests and the
+// 0.4.6 item 4b(3): the engine's cost counter of the selected sessions (`engineBySession`: the same figure as the header's "Claude
+// Code's estimate"; a list-price estimate that counts every priced response, summary requests and the
 // plugin's own $.model calls among them), less the transcript sum and the plugin's keep-alive pings. n/a when no
 // reading has a counter, when a session's figures come from the mod's records, or when the counter covers
 // clearly less than the transcripts (a process without readings).
-export function hiddenRequests({ records, want, transcriptUsd, fromRecords = false, unpriced = 0 }) {
+export function hiddenRequests({ records, want, transcriptUsd, fromRecords = false, unpriced = 0, startedBefore = null }) {
   const loads = new Map();
   for (const r of records.limits) {
     if (!want.has(r.session) || typeof r.usd !== 'number' || !Number.isFinite(r.usd)) continue;
@@ -480,13 +496,12 @@ export function hiddenRequests({ records, want, transcriptUsd, fromRecords = fal
   const pingsUsd = records.ping.filter((x) => want.has(x.session) && typeof x.usd === 'number' && Number.isFinite(x.usd)).reduce((n, x) => n + x.usd, 0);
   const out = { usd: null, engineUsd: null, transcriptUsd, pingsUsd, loads: loads.size, note: null };
   if (!loads.size) return { ...out, note: 'no reading of the engine cost counter' };
+  if (anyIn(startedBefore, want)) return { ...out, note: STARTS_INSIDE };
   if (fromRecords) return { ...out, note: 'a session without its transcript' };
   if (unpriced > 0) return { ...out, note: `${unpriced} request(s) without a price are in the selection: the transcripts' dollar sum leaves them out` };
+  // the counter's own figure by the one rule the header uses (the sum of the tops: the first reading already holds the first turn's cost)
   let engine = 0;
-  for (const list of loads.values()) {
-    list.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
-    engine += list[list.length - 1].usd - list[0].usd;
-  }
+  for (const v of engineBySession(records, want).values()) engine += v;
   out.engineUsd = engine;
   const h = engine - (transcriptUsd || 0) - pingsUsd;
   if (h < -Math.max(0.01, 0.02 * (transcriptUsd || 0))) return { ...out, note: `the engine counter covers less than the transcripts (${loads.size} process(es) with readings)` };
@@ -495,13 +510,13 @@ export function hiddenRequests({ records, want, transcriptUsd, fromRecords = fal
 // 0.4.6 fix 2 (CO N3): each selected session's own bill for the counterfactual's calibration per session: its
 // transcripts (the agents' totals), its hidden requests and its pings (hiddenRequests over that session alone).
 // Map session -> { actualUsd, transcriptUsd, hiddenUsd, pingsUsd }.
-export function sessionBills({ sessions, model, records, source = {} }) {
+export function sessionBills({ sessions, model, records, source = {}, startedBefore = null }) {
   const out = new Map();
   const r6 = (v) => Math.round(v * 1e6) / 1e6;
   for (const sid of sessions) {
     const transcriptUsd = r6((model.agents || []).filter((a) => a.session === sid).reduce((n, a) => n + (a.totals && Number.isFinite(a.totals.usd) ? a.totals.usd : 0), 0));
     const unpriced = (model.agents || []).filter((a) => a.session === sid).reduce((n, a) => n + ((a.totals && a.totals.unpriced) || 0), 0);
-    const h = hiddenRequests({ records, want: new Set([sid]), transcriptUsd, fromRecords: source[sid] === 'records', unpriced });
+    const h = hiddenRequests({ records, want: new Set([sid]), transcriptUsd, fromRecords: source[sid] === 'records', unpriced, startedBefore });
     const hiddenUsd = h.usd === null ? null : r6(h.usd);
     const pingsUsd = r6(h.pingsUsd);
     out.set(sid, { actualUsd: hiddenUsd === null ? transcriptUsd : r6(transcriptUsd + hiddenUsd + pingsUsd), transcriptUsd, hiddenUsd, pingsUsd });
@@ -585,14 +600,17 @@ export function summarizeEvents(events) {
 
 // B6 review F9: calls of AskUserQuestion and Artifact (diet.WATCHED_TOOLS) per session, and which of them the
 // plugin defers by default.
-export function watchedUses(requests) {
+export function watchedUses(requests, events = []) {
   const total = Object.fromEntries(diet.WATCHED_TOOLS.map((n) => [n, 0]));
   const sessions = new Set();
   for (const r of requests || []) {
     if (r && r.session) sessions.add(r.session);
     for (const u of (r && r.uses) || []) if (u && Object.prototype.hasOwnProperty.call(total, u.tool)) total[u.tool]++;
   }
-  return { total, sessions: sessions.size, deferredByPlugin: diet.WATCHED_TOOLS.filter((n) => diet.DEFER_TOOLS.includes(n)) };
+  // P8: the tools the plugin deferred in these sessions, from its own `prefix/diet` events (never a constant list)
+  const deferred = new Set();
+  for (const e of events || []) if (e && e.component === 'prefix' && e.action === 'diet' && e.pool && Array.isArray(e.pool.deferred)) for (const t of e.pool.deferred) deferred.add(t);
+  return { total, sessions: sessions.size, deferredByPlugin: diet.WATCHED_TOOLS.filter((n) => deferred.has(n)) };
 }
 
 export async function buildReport(args, env = process.env) {
@@ -676,7 +694,14 @@ export async function buildReport(args, env = process.env) {
   }
   const fromRecords = requestsFromRecords(records.req.filter((r) => source[r.session] === 'records' || (!source[r.session] && want.has(r.session))));
   const requests = [...sink.requests, ...fromRecords];
-  if (since !== null) for (let i = requests.length - 1; i >= 0; i--) if (requests[i].ts && requests[i].ts < since) requests.splice(i, 1);
+  // R1: which sessions had any request or reading before `--since` (their counter holds spend the selection does not)
+  const startedBefore = new Set();
+  if (since !== null) {
+    for (const r of requests) if (r.ts && r.ts < since) startedBefore.add(r.session);
+    const all = await readRecords(dirs, want);
+    for (const r of [...all.req, ...all.limits]) if (r.ts && tsMs(r.ts) < since) startedBefore.add(r.session);
+    for (let i = requests.length - 1; i >= 0; i--) if (requests[i].ts && requests[i].ts < since) requests.splice(i, 1);
+  }
   // B5 review F12: --since also bounds the transcripts' spawn prompts and saved-output entries.
   if (since !== null) {
     sink.prompts = sink.prompts.filter((p) => !p.ts || p.ts >= since);
@@ -699,16 +724,37 @@ export async function buildReport(args, env = process.env) {
   // discarded precomputes), less the plugin's keep-alive pings (its own records).
   // WP5 round 6a: with unpriced requests in the selection the transcripts' sum leaves them out, so a figure that subtracts
   // it from the engine's counter would be wrong: the hidden-requests figure is then unknown (null), never a number.
-  const hidden = hiddenRequests({ records, want, transcriptUsd: model.totals.usd, fromRecords: Object.values(source).includes('records'), unpriced: model.totals.unpriced });
+  const hidden = hiddenRequests({ records, want, transcriptUsd: model.totals.usd, fromRecords: Object.values(source).includes('records'), unpriced: model.totals.unpriced, startedBefore });
   const unpricedBy = model.totals.unpriced ? unpricedKeys(requests, prices, cards) : [];
-  const claudeEstimate = engineEstimate(records, want);
+  const claudeEstimate = engineEstimate(records, want, startedBefore);
   // 0.4.6 item 4b(4): the counterfactual (an estimate), on request.
   let vsOff;
   if (args.views && args.views.vsOff) {
     const kinds = new Map(model.agents.map((a) => [`${a.session}|${a.agent}`, a.kind]));
-    const input = cf.inputsFrom({ requests, events: selected, prices, models, shipped, cards, kinds, compactions: model.compaction.list, leverRows: model.levers.rows, pings: records.ping.filter((x) => want.has(x.session)), hiddenUsd: hidden.usd, offWindow: args.offWindow ? Number(args.offWindow) : null });
-    const bySession = sessionBills({ sessions, model, records, source });
+    // the project's salted hash of each selected session (the same hash the headless-run records carry), never a path
+    const projectsOf = new Map();
+    for (const [sid, file] of located) {
+      const h = tel.pathHash(path.dirname(file), salt(sid));
+      if (h) projectsOf.set(sid, h);
+    }
+    const input = cf.inputsFrom({ projects: projectsOf, requests, events: selected, prices, models, shipped, cards, kinds, compactions: model.compaction.list, leverRows: model.levers.rows, pings: records.ping.filter((x) => want.has(x.session)), hiddenUsd: hidden.usd, offWindow: args.offWindow ? Number(args.offWindow) : null, limits: records.limits.filter((x) => want.has(x.session)), runs: dirs.flatMap((d) => batch.parseRuns(io.readTextOrNull(path.join(d, ...batch.RUNS_FILE.split('/'))) || '')), sidOf: (s) => tel.pathHash(core.shortId(s), salt(s)) });
+    const bySession = sessionBills({ sessions, model, records, source, startedBefore });
     vsOff = cf.counterfactual(input, { actualUsd: hidden.usd === null ? model.totals.usd : model.totals.usd + hidden.usd + hidden.pingsUsd, transcriptUsd: model.totals.usd, pingsUsd: hidden.usd === null ? undefined : hidden.pingsUsd, bySession });
+  }
+  // 0.5.0: the advice (what could still be recovered), from the same requests and the process environment. Pull only; never part of a saving.
+  let opportunity;
+  try {
+    const kinds = new Map(model.agents.map((a) => [`${a.session}|${a.agent}`, a.kind]));
+    const projects = new Map();
+    for (const [sid, file] of located) {
+      const h = tel.pathHash(path.dirname(file), salt(sid));
+      if (h) projects.set(sid, h);
+    }
+    const compactions = requests.filter((r) => r.compact && typeof r.compact === 'object').map((r) => ({ session: r.session, agent: r.agent, ts: r.ts, trigger: r.compact.trigger || null }));
+    const lookup = (name) => (env && typeof env[name] === 'string' ? { value: env[name], source: 'env' } : null);
+    opportunity = advice.opportunityOf({ rows: requests, prices, lookup, events: selected, compactions, kinds, projects });
+  } catch (e) {
+    opportunity = undefined;
   }
   if (records.truncated) notes.push(`${records.truncated} telemetry record(s) were cut to their core fields (over the record size bound)`);
   // A model with no price is counted and named, never priced at a guess and never summed as 0; a model Claude Code priced
@@ -741,11 +787,12 @@ export async function buildReport(args, env = process.env) {
     claudeEstimateUsd: claudeEstimate,
     unpricedKeys: unpricedBy,
     ...(vsOff ? { vsOff } : {}),
+    ...(opportunity ? { opportunity } : {}),
     limits: acc.limitsSummary(records.limits),
     components: { ...health, events: summarizeEvents(events) },
     // B6 review F9: uses of the tools whose deferral is watched (AskUserQuestion is kept in front, Artifact
     // deferred), per session, so the effect shows against a control session.
-    watched: watchedUses(requests),
+    watched: watchedUses(requests, selected),
     events: summarizeEvents(events),
     records: { req: records.req.length, spawn: records.spawn.length, limits: records.limits.length, end: records.end.length },
     // B9: the advice the mod gave and what followed (PLAN §7 S2 counters).
@@ -762,7 +809,12 @@ export async function buildReport(args, env = process.env) {
 // ---------------------------------------------------------------- text
 
 const num = (n) => (n === null || n === undefined ? 'n/a' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 1 }));
-const usd = (n) => (n === null || n === undefined ? 'n/a' : (n < 0 ? '-' : '') + '$' + Math.abs(n).toFixed(Math.abs(n) >= 100 ? 2 : 4));
+const usd = (n) => {
+  if (n === null || n === undefined) return 'n/a';
+  const s = Math.abs(n).toFixed(Math.abs(n) >= 100 ? 2 : 4);
+  // a negative figure that rounds to zero prints without a sign (no "-$0.0000")
+  return (n < 0 && Number(s) !== 0 ? '-' : '') + '$' + s;
+};
 // A group none of whose requests has a price shows no dollar (never $0); one with some priced requests shows their sum.
 const usdOf = (x, unpriced, requests) => (requests > 0 && unpriced === requests ? 'n/a' : usd(x));
 const pct = (x) => (x === null || x === undefined ? 'n/a' : `${(x * 100).toFixed(1)}%`);
@@ -806,8 +858,24 @@ export function leverTable(L, rows, keyCols) {
     [...keyCols.map(([h, w]) => [h, w]), ['lever', 16], ['events', 6, true], ['tok added', 10, true], ['$ added', 10, true], ['tok kept out', 12, true], ['$ saved', 10, true], ['read-backs', 10, true], ['$ counter', 10, true], ['$ net', 10, true]],
     rows.map((r) => [...keyCols.map(([, , f]) => f(r)), r.lever, r.events, num(r.tokensAdded), d(r, r.usdAdded), num(r.tokensKeptOut), d(r, r.usdSaved), r.readBacks, d(r, r.usdCounter), d(r, r.usdNet)]),
   );
-  const partly = rows.filter((r) => r.unpriced > 0 && r.unpriced < r.events);
+  const partly = rows.filter((r) => r.unpriced > 0 && r.unpriced + (r.unclear || 0) < r.events);
   if (partly.length) L.push(`  (${partly.reduce((n, r) => n + r.unpriced, 0)} lever event(s) without a price are left out of the dollar columns of ${partly.length} row(s); a row without any price shows n/a)`);
+  for (const r of rows.filter((x) => x.unclear > 0)) L.push(`  (${r.lever}: ${r.unclear} loop(s) read ${num(r.readOverBase)} tokens more than the shared base on their first request: a cache an earlier run wrote, so what the deferral changed cannot be told and its dollars are n/a)`);
+}
+
+// The advice block: only the rows that say something (not the ok ones) and the info lines under the header, then the hints line;
+// nothing at all for a user with nothing to recover (a hints line alone when hint events exist). Lines of a block hold no blank.
+export function opportunityLines(opp) {
+  if (!opp || !Array.isArray(opp.rows)) return [];
+  const rows = opp.rows.filter((r) => r.level !== 'ok');
+  const hints = Object.entries(opp.hints || {}).map(([id, h]) => `${id} shown ${h.shown}, followed ${h.followed}, ignored ${h.ignored}`);
+  const hintLine = hints.length ? [`  hints: ${hints.join('; ')}`] : [];
+  if (!rows.length) return hints.length ? ['', hintLine[0].trim()] : [];
+  const out = ['', advice.OPPORTUNITY_HEADER];
+  // stats reads the environment and not the settings files, so its idle compaction row can differ from the doctor's
+  for (const r of rows) out.push(`  ${r.check}: ${r.detail}${r.check === 'idle compaction' ? ' (stats does not read your settings file; /usage-saver:doctor does)' : ''}`, ...(r.fix ? [`    to change: ${r.fix}`] : []));
+  for (const r of opp.info || []) out.push(`  ${r.check}: ${r.detail}`);
+  return [...out, ...hintLine];
 }
 
 export function formatReport(rep, views = {}) {
@@ -817,7 +885,9 @@ export function formatReport(rep, views = {}) {
   L.push(`usage-saver stats v2 · ${scope}`);
   L.push(`requests ${num(t.requests)} · input ${num(t.in)} · cache read ${num(t.cr)} · cache write ${num(t.cw)} (5m ${num(t.cw5)}, 1h ${num(t.cw1)}) · output ${num(t.out)} · thinking ${num(t.think)} (${t.thinkRequests} of ${t.requests} requests report it) · est ${usdOf(t.usd, t.unpriced, t.requests)} list price${t.unpriced ? ` ${t.unpriced < t.requests ? `for the ${t.requests - t.unpriced} priced request(s) ` : ''}(${t.unpriced} request(s) without a price left out)` : ''}${typeof rep.claudeEstimateUsd === 'number' ? ` · Claude Code's estimate ${usd(rep.claudeEstimateUsd)}` : ''}`);
   const h = rep.hidden;
-  if (h && h.usd !== null && h.usd !== undefined) L.push(`hidden requests (summaries, precomputes): ${usd(h.usd)} = engine cost counter ${usd(h.engineUsd)} - transcripts ${usd(h.transcriptUsd)} - keep-alive pings ${usd(h.pingsUsd)} (estimate: the engine's own list-price counter over ${h.loads} process(es); not in any transcript)`);
+  // the counter below the transcripts (within its rounding) is not a negative hidden figure: no equation that does not hold
+  if (h && h.usd === 0 && h.engineUsd !== null && h.engineUsd !== undefined && h.engineUsd - (h.transcriptUsd || 0) - (h.pingsUsd || 0) < 0) L.push(`hidden requests (summaries, precomputes): none seen (the engine cost counter ${usd(h.engineUsd)} is not above the transcripts ${usd(h.transcriptUsd)} plus keep-alive pings ${usd(h.pingsUsd)} (within its rounding): nothing it holds is missing from them)`);
+  else if (h && h.usd !== null && h.usd !== undefined) L.push(`hidden requests (summaries, precomputes): ${usd(h.usd)} = engine cost counter ${usd(h.engineUsd)} - transcripts ${usd(h.transcriptUsd)} - keep-alive pings ${usd(h.pingsUsd)} (estimate: the engine's own list-price counter over ${h.loads} process(es); not in any transcript)`);
   else if (h && h.note) L.push(`hidden requests (summaries, precomputes): n/a (${h.note})`);
   const any = Object.values(views).some(Boolean);
   if (views.vsOff && rep.vsOff) L.push(...cf.formatCounterfactual(rep.vsOff));
@@ -879,7 +949,7 @@ export function formatReport(rep, views = {}) {
     L.push(`  (c) spawn prompts: ${g.spawnPrompts.spawns} · ${num(g.spawnPrompts.promptChars)} chars · shared with earlier prompts of the session ${num(g.spawnPrompts.sharedChars)} (${pct(g.spawnPrompts.share)})`);
     const lc = rep.lifecycle;
     L.push('', 'Lifecycle');
-    L.push(`  cache lapses ${lc.lapses.count} (wakes of an idle agent ${lc.lapses.wakes}): ${num(lc.lapses.rewritten)} tokens written again, ${usd(lc.lapses.usd)} over a cache hit; the wakes ${usd(lc.lapses.wakeUsd)} vs ${usd(lc.lapses.successorUsd)} for successors from a handoff (80k each)`);
+    L.push(`  cache lapses ${lc.lapses.count} (wakes of an idle agent ${lc.lapses.wakes}${lc.lapses.returns > 0 ? `, your returns after the cache lapsed ${lc.lapses.returns}` : ''}): ${num(lc.lapses.rewritten)} tokens written again, ${usd(lc.lapses.usd)} over a cache hit${lc.lapses.wakes > 0 ? `; the wakes ${usd(lc.lapses.wakeUsd)} vs ${usd(lc.lapses.successorUsd)} for successors from a handoff (80k each)` : ''}${lc.lapses.returns > 0 ? `; your returns ${usd(lc.lapses.returnUsd)}` : ''}`);
     L.push(`  context: ${pct(lc.ctxBands.above400kShare)} of requests above 400k; ${Object.entries(lc.ctxBands.byKind).map(([k, b]) => `${k} ${Object.entries(b).filter(([, n]) => n).map(([id, n]) => `${id}:${n}`).join(' ') || '-'}`).join(' | ') || 'no requests'}`);
     const cd = lc.compactions.decisions;
     if (cd && (Object.keys(cd.byAction).length || cd.instructions)) L.push(`  compaction decisions (mod): ${Object.entries(cd.byAction).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}${cd.freedShareMean === null ? '' : `; stubs freed ${Math.round(cd.freedShareMean * 100)} % of the context (mean, estimate)`}${Object.keys(cd.byReason).length ? `; reasons ${Object.entries(cd.byReason).map(([k, v]) => `${k} ${v}`).join(', ')}` : ''}; summary instructions sent ${cd.instructions} (keep-file ${cd.keepFile})`);
@@ -897,9 +967,10 @@ export function formatReport(rep, views = {}) {
     const lim = rep.limits;
     if (lim.readings) L.push('', `Rate limits (${lim.readings} readings): ${Object.entries(lim.windows).map(([k, w]) => `${k} ${w.first}% -> ${w.last}%`).join(' · ') || '-'}${lim.sessionUsd !== null ? ` · engine cost counter, last reading ${usd(lim.sessionUsd)}` : ''}`);
   }
+  L.push(...opportunityLines(rep.opportunity));
   const c = rep.components;
   const n = (k) => c.events.counts[k] || 0;
-  L.push('', `Components (${c.events.total} events from ${rep.eventDirs.length ? rep.eventDirs.join(', ') : 'no data folder found'}; records: ${rep.records.req} req, ${rep.records.spawn} spawn, ${rep.records.limits} limits)`);
+  L.push('', `Components (${c.events.total} events from ${rep.eventDirs.length === 1 ? 'the data folder' : rep.eventDirs.length ? `${rep.eventDirs.length} data folders` : 'no data folder found'}; records: ${rep.records.req} req, ${rep.records.spawn} spawn, ${rep.records.limits} limits)`);
   L.push(`  rules ${n('rules:injected') + n('inject:rules')} sent, ${n('rules:skip-repeat') + n('inject:skip-repeat')} repeats skipped · spill ${n('spill:spill')}, noise folds ${n('spill:fold')} (${num(c.events.spillSavedChars)} chars kept out), enriched ${n('spill:enrich-persisted')} · outline ${n('outline:outline')}, repeat reads passed ${n('outline:pass-repeat')} · guard denials ${n('guard:deny')} · switches applied ${n('lifecycle:applied')}, respected ${n('lifecycle:respected-user-value')} · effort held ${n('effort:applied')}, skipped ${n('effort:skip')}`);
   if (rep.watched) L.push(`  watched tools (calls per session): ${Object.entries(rep.watched.total).map(([t, v]) => `${t} ${v}`).join(' · ')} over ${rep.watched.sessions} session(s)${rep.watched.deferredByPlugin.length ? ` (deferred by the plugin: ${rep.watched.deferredByPlugin.join(', ')})` : ''}`);
   const errs = Object.entries(c.errors);

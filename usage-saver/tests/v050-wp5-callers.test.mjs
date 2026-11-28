@@ -80,9 +80,10 @@ test('FF dietRow: S saved at the first request\'s write price, then at each late
 
 test('FF lapses: the re-write at the card of the request\'s prompt, the successor at the card of its 80,000-token handoff', () => {
   const lap = (ctx) => acc.lapses([rq(ctx, { ts: T0, cr: ctx - 2000 }), { ...rq(ctx, { ts: T0 + 7 * M }), in: 0, cr: 0, cw: ctx, cw5: ctx, cw1: 0 }], PRICES)[0];
-  // 120k: 120000 x (0.625 - 0.05) / 1e6 = 0.069; the successor 80000 x 0.2 (1h write of the base card, 80k is under the step) = 0.016
+  // 120k: 120000 x (0.625 - 0.05) / 1e6 = 0.069; the successor 80000 x 0.125 (round B F10: at the loop's own lifetime, 5m here, the 5m write of
+  // the base card, 80k is under the step) = 0.01 (it was 80000 x 0.2, the 1h write, = 0.016)
   near(lap(120000).usd, 0.069);
-  near(lap(120000).successorUsd, 0.016);
+  near(lap(120000).successorUsd, 0.01);
   // 90k: 90000 x (0.125 - 0.01) / 1e6 = 0.01035
   near(lap(90000).usd, 0.01035);
 });
@@ -305,7 +306,7 @@ test('FF point 2: the keep-alive net of stats is labelled "net of settled period
   ];
   const fx = fixture({ rows: [row(T0, H, { cr: 20000 })], events });
   try {
-    const line = stats.formatReport(await report(fx)).split('\n').find((l) => l.includes('keep-alive'));
+    const line = stats.formatReport(await report(fx)).split('\n').find((l) => l.includes('  keep-alive: '));
     assert.match(line, /re-writes avoided \$0\.5000 · net of settled periods \$0\.4800$/);
   } finally {
     rm(fx.base);

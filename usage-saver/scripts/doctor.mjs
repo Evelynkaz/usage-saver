@@ -27,6 +27,7 @@ import * as compat from '../lib/compat.mjs';
 import * as compact from '../lib/compact.mjs';
 import * as rulesLib from '../lib/rules.mjs';
 import * as ka from '../lib/keepalive.mjs';
+import * as advice from '../lib/advice.mjs';
 import { priceFor } from '../lib/telemetry.mjs';
 import * as io from '../lib/node-io.mjs';
 import { HANDLERS } from '../lib/handlers.mjs';
@@ -45,6 +46,7 @@ export const USAGE = `usage: node doctor.mjs [--data <dir>] [--plugin-data <dir>
 
 const ROOT = io.PLUGIN_ROOT;
 const DAY = 24 * 3600 * 1000;
+const TTL_1H_MIN = 60;
 const LEVELS = ['ok', 'note', 'warn', 'fail'];
 
 export function parseArgs(argv) {
@@ -438,7 +440,11 @@ export function settingsEnvSources(env, cwd, platform = process.platform) {
     if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
     const e = v.env && typeof v.env === 'object' && !Array.isArray(v.env) ? v.env : {};
     const ttl = typeof v.subagentPromptCacheTtl === 'string' ? v.subagentPromptCacheTtl : undefined;
-    if (Object.keys(e).length || ttl !== undefined) out.push({ label, env: e, ...(ttl !== undefined ? { subagentPromptCacheTtl: ttl } : {}) });
+    // the two settings of Claude Code the advice rows read (only when the file sets them to a boolean)
+    const flags = Object.fromEntries(['idleCompaction', 'autoCompactEnabled'].filter((k) => typeof v[k] === 'boolean').map((k) => [k, v[k]]));
+    if (typeof v.bashOutputMaxChars === 'number' && Number.isFinite(v.bashOutputMaxChars)) flags.bashOutputMaxChars = v.bashOutputMaxChars;
+    if (typeof v.skillListingBudgetFraction === 'number' && Number.isFinite(v.skillListingBudgetFraction)) flags.skillListingBudgetFraction = v.skillListingBudgetFraction;
+    if (Object.keys(e).length || ttl !== undefined || Object.keys(flags).length) out.push({ label, env: e, ...(ttl !== undefined ? { subagentPromptCacheTtl: ttl } : {}), ...flags });
   }
   return out;
 }
@@ -487,8 +493,8 @@ export function environmentNotes({ env = {}, settings = [], hb = null, inSession
     const quiet = mode && String(mode.value).trim().toLowerCase() === 'off';
     add('note', 'todo tools', `CLAUDE_CODE_ENABLE_TODO_TOOLS=${show(todo)}: the Task / Todo tools are offered (off by default on 5.x models) ${quiet ? `and CLAUDE_CODE_TODO_REMINDER_MODE=${show(mode)} drops their reminder rows` : 'with task-reminder rows (verify P11: 2 rows, 2,266 bytes per 30 requests); CLAUDE_CODE_TODO_REMINDER_MODE=off keeps the tools and drops the rows'}`);
   }
-  // 3. The hard rule's one exception (lifecycle.HARD_RULE_EXCEPTION): the plugin's own value, or the user's.
-  const ex = lifecycle.HARD_RULE_EXCEPTION;
+  // 3. The hard rule's first named exception (lifecycle.HARD_RULE_EXCEPTIONS): the plugin's own value, or the user's.
+  const ex = /** @type {{ name: string, value: string }} */ (lifecycle.HARD_RULE_EXCEPTIONS[0]);
   const cap = variableSource(ex.name, env, settings);
   // 0.4.0 build probes (i1, i2h, i2h331): set from the mod it comes after Claude Code read its capabilities: only a
   // process started later (a nested claude) takes it; the person sets it before the start for this one.
@@ -498,6 +504,13 @@ export function environmentNotes({ env = {}, settings = [], hb = null, inSession
     const seen = d && d.action === 'respect' ? '; the mod left it alone at this process start' : '';
     add('note', 'capabilities', `${ex.name}=${show(cap)} is yours${cap.value === ex.value ? ' (the value the plugin would set)' : ''}: the plugin never writes over it, so its switch cache.midConvSystem (${ex.value}) is off for that reason${seen}`);
   }
+  // 3a. 0.5.0 the second named exception (`prefix.skillChars`): the row `listing caps`. Names only; no value of yours is shown.
+  const capName = /** @type {string} */ (lifecycle.HARD_RULE_EXCEPTIONS[1].name);
+  const capVar = variableSource(capName, env, settings);
+  const fraction = (settings || []).find((s) => s && s.skillListingBudgetFraction !== undefined);
+  if (ours(capName, capVar)) add('note', 'listing caps', `${capName} set by usage-saver (the opt-in knob prefix.skillChars, ${lifecycle.safeValue(inForce[capName])} characters): the model is told less about skills (skills past the cap are listed by name only or left out, as Claude Code does it); \`/usage-saver:profile set prefix.skillChars null\` turns it off`);
+  else if (capVar) add('note', 'listing caps', `${capName} is yours (${capVar.source}): the plugin never writes over it, so its knob prefix.skillChars does nothing in that process`);
+  else if (fraction) add('note', 'listing caps', `skillListingBudgetFraction is set in your settings (${fraction.label}): that is your skill listing budget; the plugin leaves it alone and its knob prefix.skillChars does nothing there`);
   // 3b. 0.5.0 (your values win): every switch the mod left alone because you had decided it, with where (names and
   // sources only, never a value).
   const stood = Object.entries(decisions).filter(([, d]) => d && d.action === 'respect').map(([n, d]) => `${n} (${typeof d.source === 'string' ? d.source : 'env'})`);
@@ -528,7 +541,7 @@ export function environmentNotes({ env = {}, settings = [], hb = null, inSession
   } else if (ttlOurs || (ttl && ttl.value.trim() === '1h')) {
     const who = ttlOurs ? 'set by this plugin (ttl.session, agent teams)' : ttl.source;
     const hint = envOnly ? `; no settings file read here sets it: if you took it out of settings, the value is the old one of a process started before: ${restart}` : '';
-    add('note', 'cache TTL', `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL=1h (${who}): every subagent, fork and teammate request is written at the 1h price; a split by role (1h for the lead and teammates, 5m for subagents and forks) can save a little more, which needs a per-agent cacheTtl (agent frontmatter experimental.cacheTtl) and this global setting unset (the variable beats an agent's own cacheTtl)${hint}`);
+    add('note', 'cache TTL', `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL=1h (${who}): every subagent, fork and teammate request is written at the 1h price; a different split (1h for the lead and teammates and 5m for subagents and forks) can cost a little less or more depending on your own traffic: check it against your own records; it needs a per-agent cacheTtl (agent frontmatter experimental.cacheTtl) and this global setting unset (the variable beats an agent's own cacheTtl)${hint}`);
   }
   if (!rows.length) add('ok', 'environment', 'no telemetry-off, todo-tools, capabilities or global 1h subagent TTL variable set');
   return rows;
@@ -557,6 +570,51 @@ export function hunterPackRows({ cfg, explicit, pol, env }) {
   return rows;
 }
 
+// 0.5.0 `ttl.main`: the row `main cache lifetime` (report only). Inputs, all plain data:
+//   asks         { headless, interactive }: the knob value of the two kinds of main session (null: cell inactive)
+//   source       where the knob was set: 'config.json' | 'env' | ... | null (a profile or the default)
+//   user         names of the user's own main-lifetime settings found (variable, setting, FORCE_PROMPT_CACHING_5M,
+//                DISABLE_PROMPT_CACHING): names only
+//   helperUser   the name of the user's own helper lifetime setting found, or null
+//   enable1h     where ENABLE_PROMPT_CACHING_1H is set, or null
+//   applied      { '5m': n, '1h': n, interactive5m: n }: sessions of the last 7 days the plugin set the lifetime for
+//   headless     advice.headlessGaps() of the user's own headless runs
+//   picks        { why: n } the `auto` picks of the last 7 days
+// An honest description: a 5-minute main cache costs more when runs are further apart than its lifetime or when a run
+// pauses longer inside; `auto` takes it only where the record shows a batch; no dollar promise.
+export function mainTtlRows({ asks = {}, source = null, user = [], helperUser = null, enable1h = null, applied = {}, headless = null, picks = {} } = {}) {
+  const h = asks.headless || 'keep';
+  const i = asks.interactive || 'keep';
+  const knob = h === i ? h : `headless ${h}, interactive ${i}`;
+  const parts = [];
+  const mode = (v) => v;
+  const any = [h, i].filter((v) => v !== 'keep');
+  if (!any.length) parts.push("ttl.main: keep (Claude Code's own cache lifetime; this plugin does not change it)");
+  else {
+    parts.push(`ttl.main: ${mode(knob)}${source ? ` (set in ${source})` : ''}`);
+    if (any.includes('5m')) parts.push('a 5-minute main cache is cheaper to write but is paid for again when a run starts, or pauses (a long tool call), more than 5 minutes after its last request');
+    if (any.includes('1h')) parts.push('a 1-hour main cache costs more to write and pays only when the session is read again after more than 5 minutes');
+    if (any.includes('auto')) parts.push("auto takes 5m only for a headless run that continues a batch (this folder's last runs, same model, each starting within 4 minutes of the last request of the one before and none pausing longer inside; from a small record of earlier headless runs); an interactive session is never switched by it");
+    parts.push('the main lifetime and the helpers\' (CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL) move together to one value, or neither does (a helper value that ttl.session asks for is kept as it is)');
+  }
+  if (user.length) parts.push(`your own main lifetime is set (${user.join(', ')}): the plugin leaves it, and the helpers', alone`);
+  if (helperUser) parts.push(`your own helper lifetime is set (${helperUser}): if it differs from ttl.main the plugin sets neither`);
+  if (enable1h) parts.push(`ENABLE_PROMPT_CACHING_1H is set (${enable1h}): an explicit ttl.main value is not blocked by it; auto respects it`);
+  const n5 = applied['5m'] || 0;
+  const n1 = applied['1h'] || 0;
+  if (n5 || n1) parts.push(`the plugin set the lifetime in ${[n5 ? `${n5} session(s) at 5m` : '', n1 ? `${n1} at 1h` : ''].filter(Boolean).join(', ')} in the last 7 days`);
+  if (headless && headless.runs > 0) {
+    const w = headless.withPrevious > 0 ? `${headless.under4} of ${headless.withPrevious} started within 4 minutes of the end of the previous one, ${headless.from4to60} after 4 to 60 minutes, ${headless.over60} after more than an hour` : 'no two of them in one folder';
+    parts.push(`your headless runs (last 7 days): ${headless.runs}; ${w}; ${headless.innerOver4} paused over 4 minutes inside`);
+  }
+  if (applied.differ > 0) parts.push(`${applied.differ} session(s) set the main lifetime but not the helpers': the two differ there until the session ends (an environment variable cannot be unset)`);
+  const pk = Object.entries(picks).filter(([, n]) => n > 0).map(([k, n]) => `${k} ${n}`);
+  if (pk.length) parts.push(`auto picks (last 7 days): ${pk.join(', ')}`);
+  const warn = any.includes('5m') && (applied.interactive5m || 0) > 0;
+  if (warn) parts.push(`${applied.interactive5m} interactive session(s) ran with a 5-minute main cache: a pause of more than 5 minutes there makes the next request pay the whole prompt again`);
+  return [{ level: warn ? 'warn' : any.length ? 'note' : 'ok', check: 'main cache lifetime', detail: parts.join('; '), ...(warn ? { fix: '/usage-saver:profile set ttl.main keep' } : {}) }];
+}
+
 // 0.4.4: the teammate cache TTL row (report only; nothing is changed). `t`: recentErrors().other.ttl5m; `split1h`: where
 // ENABLE_PROMPT_CACHING_1H is set (variableSource's source) or null. A teammate 5m write in 7 days: warn (it costs money
 // every round).
@@ -579,8 +637,8 @@ export function teammateTtlRow(t, split1h, opts = {}) {
   }
   if (!split1h) return null;
   if (opts.suppressed) return { level: 'note', check: 'teammate cache TTL', detail: `not checked: ${opts.suppressed} asks for 5m cache, so the mod does not log teammate 5m writes while it is set (ENABLE_PROMPT_CACHING_1H is set: ${split1h})` };
-  if (!opts.reported) return { level: 'note', check: 'teammate cache TTL', detail: `no ${TTL_ALARM_SINCE} (or later) mod has reported in the last 7 days (older mods do not log teammate 5m writes); the check starts after sessions restart (ENABLE_PROMPT_CACHING_1H is set: ${split1h})` };
-  return { level: 'ok', check: 'teammate cache TTL', detail: `no teammate 5m write logged in the last 7 days by a ${TTL_ALARM_SINCE}+ mod; ENABLE_PROMPT_CACHING_1H is set (${split1h}): the cache-TTL split holds (teammates 1h)` };
+  if (!opts.reported) return { level: 'note', check: 'teammate cache TTL', detail: `no recent session of this plugin has reported in the last 7 days (older versions do not log teammate 5m writes); the check starts after sessions restart (ENABLE_PROMPT_CACHING_1H is set: ${split1h})` };
+  return { level: 'ok', check: 'teammate cache TTL', detail: `no teammate 5m write logged in the last 7 days; ENABLE_PROMPT_CACHING_1H is set (${split1h}): the cache-TTL split holds (teammates 1h)` };
 }
 
 // 0.4.5 OP1(c): the models of the recent sessions of this data folder (the state folder keeps about 3 days): the main
@@ -735,6 +793,116 @@ export function modReportedSince(dataDir, since, nowMs = Date.now(), withinMs = 
   return false;
 }
 
+// The tail of a file (at most `max` bytes) as text, or '' (bounded; never throws).
+function tailText(file, max) {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const len = Math.min(fs.fstatSync(fd).size, max);
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, Math.max(0, fs.fstatSync(fd).size - len));
+      return buf.toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (e) {
+    return '';
+  }
+}
+
+// What the advice rows read from the data folder: the request and compaction records of the last `withinMs` (`telemetry/*/*.jsonl`)
+// and the events they need (`ic-seen`, `prefix/listing`, `hint/*` of `events*.jsonl`). Bounded in time, files and bytes; a
+// folder that is missing or damaged gives empty lists. { rows (the stats request shape), compactions, events }.
+export function adviceRecords(dataDir, nowMs = Date.now(), { withinMs = 7 * DAY, budgetMs = 500, maxFiles = 400, maxBytes = 4 * 1048576 } = {}) {
+  const out = { rows: [], compactions: [], events: [], partial: false };
+  if (!dataDir) return out;
+  const t0 = Date.now();
+  const over = () => {
+    if (Date.now() - t0 <= budgetMs) return false;
+    out.partial = true;
+    return true;
+  };
+  const since = nowMs - withinMs;
+  const fresh = (f) => {
+    try {
+      return nowMs - fs.statSync(f).mtimeMs <= withinMs + DAY;
+    } catch (e) {
+      return false;
+    }
+  };
+  const tdir = path.join(dataDir, 'telemetry');
+  // The fresh files only (the freshness check comes before the count), newest first, so that a cap never hides the last days.
+  const cands = [];
+  for (const s of listDir(tdir) || []) {
+    if (over()) break;
+    for (const n of (listDir(path.join(tdir, s)) || []).filter((x) => x.endsWith('.jsonl'))) {
+      if (over()) break;
+      const f = path.join(tdir, s, n);
+      try {
+        const m = fs.statSync(f).mtimeMs;
+        if (nowMs - m <= withinMs + DAY) cands.push({ f, m });
+      } catch (e) {
+        // unreadable: not a candidate
+      }
+    }
+  }
+  cands.sort((a, b) => b.m - a.m || (a.f < b.f ? -1 : 1));
+  {
+    // the file cap cuts the list: that is partial too
+    if (cands.length > maxFiles) out.partial = true;
+    for (const { f } of cands.slice(0, maxFiles)) {
+      if (over()) break;
+      for (const line of tailText(f, maxBytes).split('\n')) {
+        if (!line.startsWith('{') || !(line.includes('"t":"req"') || line.includes('"t":"compact"'))) continue;
+        let r;
+        try {
+          r = JSON.parse(line);
+        } catch (e) {
+          continue;
+        }
+        if (!r || typeof r !== 'object' || typeof r.session !== 'string') continue;
+        const ts = typeof r.start === 'number' ? r.start : Date.parse(r.ts);
+        if (!Number.isFinite(ts) || ts < since) continue;
+        const agent = r.agent === null || r.agent === undefined || r.agent === 'main' ? 'main' : String(r.agent);
+        if (r.t === 'req' && r.ok !== false) out.rows.push({ session: r.session, agent, ts, model: r.model, in: r.in, cr: r.cr, cw: r.cw, cw5: r.cw5, cw1: r.cw1, out: r.out, stop: r.stop || null, kind: r.kind || null });
+        else if (r.t === 'compact') out.compactions.push({ session: r.session, agent, ts, trigger: r.trigger || null });
+      }
+    }
+  }
+  for (const n of (listDir(dataDir) || []).filter((x) => /^events(-mod-.+|-\d+)?\.jsonl$/.test(x))) {
+    if (over()) break;
+    const f = path.join(dataDir, n);
+    if (!fresh(f)) continue;
+    for (const line of tailText(f, maxBytes).split('\n')) {
+      if (!line.includes('"component"')) continue;
+      let e;
+      try {
+        e = JSON.parse(line);
+      } catch (err) {
+        continue;
+      }
+      if (!e || typeof e !== 'object') continue;
+      const ok = (e.component === 'keepalive' && e.action === 'ic-seen') || (e.component === 'prefix' && e.action === 'listing') || e.component === 'hint' || (e.component === 'ttl' && e.action === 'auto') || (e.component === 'lifecycle' && e.action === 'not-applied' && e.reason === 'helper not set') || (e.component === 'lifecycle' && e.action === 'applied' && ((!!e.switches && typeof e.switches === 'object' && e.switches.CLAUDE_CODE_PROMPT_CACHE_TTL !== undefined) || e.stepGuard === true));
+      if (ok && Date.parse(e.ts) >= since) out.events.push(e);
+    }
+  }
+  return out;
+}
+
+// How many idle compactions the mod saw on this Claude Code version: the count in `<data>/keepalive/ic-<version>.json`
+// (`{ v: 1, fired, lastAt }`), 0 for no file, another version, or a damaged or oversized one. Bounded; never throws.
+export function icFiredOf(dataDir, version) {
+  try {
+    if (!dataDir || typeof version !== 'string' || !/^[0-9A-Za-z._+-]{1,70}$/.test(version)) return 0;
+    const f = path.join(dataDir, 'keepalive', `ic-${version}.json`);
+    if (fs.statSync(f).size > 4096) return 0;
+    const j = JSON.parse(tailText(f, 4096));
+    return j && j.v === 1 && Number.isInteger(j.fired) && j.fired > 0 ? j.fired : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
 // Everything, as data: { rows: [{ level, check, detail, fix? }], components: [...], overall, ... }.
 // `settings` (tests): the settings env sources to use instead of reading the files (settingsEnvSources).
 export function diagnose({ args = parseArgs([]), env = process.env, nowMs = Date.now(), selftest = true, settings = null } = {}) {
@@ -747,6 +915,26 @@ export function diagnose({ args = parseArgs([]), env = process.env, nowMs = Date
   const picked = pickDataDir(args.data, env, args.pluginData);
   const dataDir = picked.error ? null : picked.dir;
   const eng = engineOf(args, env, dataDir);
+  // the settings files' env blocks and flags, read once (the keep-alive row, the environment notes and the advice rows use them)
+  let settingsSrcs = Array.isArray(settings) ? settings : null;
+  if (!settingsSrcs) {
+    try {
+      settingsSrcs = settingsEnvSources(env, typeof args.cwd === 'string' && args.cwd !== '' ? args.cwd : process.cwd());
+    } catch (e) {
+      settingsSrcs = [];
+    }
+  }
+  const adviceFlags = {};
+  for (const k of ['idleCompaction', 'autoCompactEnabled']) {
+    const s = settingsSrcs.find((x) => x && typeof x[k] === 'boolean');
+    if (s) adviceFlags[k] = s[k];
+  }
+  // agent teams on: the step guard does not act (the process window is shared with teammates): the `price step` row says so
+  const teamsVar = variableSource('CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS', env, settingsSrcs);
+  if (teamsVar && core.teamsOn(teamsVar.value))adviceFlags.agentTeams = true;
+  const bashCap = settingsSrcs.find((x) => x && typeof x.bashOutputMaxChars === 'number');
+  if (bashCap) adviceFlags.bashOutputMaxChars = bashCap.bashOutputMaxChars;
+  const adviceLookup = (name) => variableSource(name, env, settingsSrcs);
   const known = eng.version ? compat.KNOWN[eng.version] : null;
   const knownGood = !!(known && known.components.length);
   add(eng.version ? 'ok' : 'note', 'claude code', eng.version ? `${eng.version} (from ${eng.source}); ${knownGood ? `in the compat table: ${known.components.length} components known good` : `${known ? 'in the compat table without known-good components' : 'not in the compat table'}: components verify themselves on first use (reference ${compat.REFERENCE_VERSION})`}` : eng.source);
@@ -817,7 +1005,7 @@ export function diagnose({ args = parseArgs([]), env = process.env, nowMs = Date
   // WP5 round 3: the cells of the checks below read a model's class through the data folder's learned cards.
   const cfgCards = cardConfig(cfg, r.explicit, dataDir);
   const cfgFile = dataDir ? path.join(dataDir, 'config.json') : null;
-  if (r.readErrors && r.readErrors.length) add('warn', 'config', `${r.readErrors.map((e) => core.clip(e, 160)).join('; ')}: the user's settings are not in force (rules, switches and shaping hold back)`, r.readErrors.some((e) => e.startsWith('USAGE_SAVER_CONFIG:')) ? 'fix or unset USAGE_SAVER_CONFIG (the file it names, or its inline JSON)' : cfgFile ? 'fix the JSON of config.json in the data folder, or move it away (the profile defaults then apply)' : null);
+  if (r.readErrors && r.readErrors.length) add('warn', 'config', `${r.readErrors.map((e) => core.clip(e, 160)).join('; ')}: your settings are not in force (rules, switches and shaping hold back)`, r.readErrors.some((e) => e.startsWith('USAGE_SAVER_CONFIG:')) ? 'fix or unset USAGE_SAVER_CONFIG (the file it names, or its inline JSON)' : cfgFile ? 'fix the JSON of config.json in the data folder, or move it away (the profile defaults then apply)' : null);
   else if (r.errors.length) add('warn', 'config', `${r.errors.length} value(s) refused and replaced by defaults: ${r.errors.slice(0, 3).map((e) => core.clip(e, 120)).join('; ')}`, '/usage-saver:profile show   (lists each problem; /usage-saver:profile unset <key> removes one)');
   else add('ok', 'config', `${r.sources.join(' <- ')}${r.notes.length ? `; ${r.notes.length} note(s)` : ''}`);
   // 0.5.0: effort.* in config.json, either EFFORT variable and PROFILE=lean are read and ignored (a note, never a warning).
@@ -985,7 +1173,7 @@ export function diagnose({ args = parseArgs([]), env = process.env, nowMs = Date
     } else if (!sid) mine = 'run inside a session to see its pings';
     const kdir = dataDir ? path.join(dataDir, 'keepalive') : null;
     const texts = [];
-    for (const n of ((kdir && listDir(kdir)) || []).filter((x) => x.endsWith('.json')).slice(0, ka.NET_MAX_FILES)) {
+    for (const n of ((kdir && listDir(kdir)) || []).filter((x) => x.endsWith('.json') && !x.startsWith('ic-')).slice(0, ka.NET_MAX_FILES)) {
       const t = readText(path.join(kdir, n));
       if (typeof t === 'string') texts.push(t);
     }
@@ -1014,7 +1202,7 @@ export function diagnose({ args = parseArgs([]), env = process.env, nowMs = Date
       add(
         net.paused || net.pausedUnpriced ? 'warn' : 'ok',
         'keep-alive',
-        `interactive main ${mainOn ? `on: up to ${pings(fab)} pings per idle period (${pings(opus)} on Opus / Sonnet 5.5) from ${kTok(v(fab, 'keepalive.minContext'))} tokens, 1h cache only` : safe ? 'off (safe mode)' : 'off'}; resumed subagents ${v(sub, 'keepalive.enabled') === true ? `on from ${kTok(v(sub, 'keepalive.minContext'))} (one-shot and background subagents off)` : 'off'}; never in claude -p, never a teammate; stops at ${conf.stopAtUsagePercent}% of a rate-limit window (figures over ${conf.usageFreshMinutes} min old: at ${conf.stopAtUsagePercent - conf.usageStaleMarginPct}%; over 65 min old or none: no ping), after ${conf.maxPingsPerSession} pings per session and ${conf.maxPingsPerDay} a day in this data folder (today: ${today === null ? '?' : today}), when the person types, when a ping would cost over ${Math.round(conf.maxPingShare * 100)}% of the re-write it prevents, and never within 124k of the model's limit (near-limit)${conf.netGuard ? '' : '; net guard off'}; ${mine}; ${netText}`,
+        `interactive main ${mainOn ? `on: up to ${pings(fab)} pings per idle period (${pings(opus)} on Opus / Sonnet 5.5) from ${kTok(v(fab, 'keepalive.minContext'))} tokens, 1h cache only${advice.idleCompactionOff({ lookup: adviceLookup, flags: adviceFlags }) ? '' : `; the first ping of a break waits until after Claude Code's idle compaction moment (${Math.round((ka.IC_SHARE * TTL_1H_MIN) + (ka.IC_LATE_MS + ka.IC_WAIT_MS) / 60000)} minutes on a 1h cache) from contexts of ${Math.round((advice.idleMinTokens({ lookup: adviceLookup }) * ka.IC_CTX_MARGIN) / 1000)}k tokens (${Math.round(ka.IC_CTX_MARGIN * 100)}% of the ${advice.idleMinTokens({ lookup: adviceLookup }).toLocaleString('en-US')} tokens idle compaction acts from)`}` : safe ? 'off (safe mode)' : 'off'}; resumed subagents ${v(sub, 'keepalive.enabled') === true ? `on from ${kTok(v(sub, 'keepalive.minContext'))} (one-shot and background subagents off)` : 'off'}; never in claude -p, never a teammate; stops at ${conf.stopAtUsagePercent}% of a rate-limit window (figures over ${conf.usageFreshMinutes} min old: at ${conf.stopAtUsagePercent - conf.usageStaleMarginPct}%; over 65 min old or none: no ping), after ${conf.maxPingsPerSession} pings per session and ${conf.maxPingsPerDay} a day in this data folder (today: ${today === null ? '?' : today}), when the person types, when a ping would cost over ${Math.round(conf.maxPingShare * 100)}% of the re-write it prevents, and never within 124k of the model's limit (near-limit)${conf.netGuard ? '' : '; net guard off'}; ${mine}; ${netText}`,
         net.paused || net.pausedUnpriced ? `the plugin pauses keep-alive itself while this holds; to stop it for good: /usage-saver:profile set keepalive.enabled false` : null,
       );
     const coldMain = v(fab, 'compaction.onCold');
@@ -1056,20 +1244,15 @@ export function diagnose({ args = parseArgs([]), env = process.env, nowMs = Date
   // 6b. 0.4.0 item 11: environment notes (report only; never warn or fail).
   let split1h = null;
   let ttlSuppressed = null;
+  let hbForNotes = null; // this process's mod heartbeat (the environment notes and the main-lifetime row read it)
   {
     let hb = null;
     if (pid && dataDir) {
       const h = lifecycle.parseHeartbeat(readText(lifecycle.processHeartbeatPath(dataDir, pid)));
       hb = h && String(h.pid) === pid ? h : null;
     }
-    let srcs = Array.isArray(settings) ? settings : null;
-    if (!srcs) {
-      try {
-        srcs = settingsEnvSources(env, typeof args.cwd === 'string' && args.cwd !== '' ? args.cwd : process.cwd());
-      } catch (e) {
-        srcs = [];
-      }
-    }
+    hbForNotes = hb;
+    const srcs = settingsSrcs;
     for (const x of environmentNotes({ env, settings: srcs, hb, inSession: !!args.served || env.CLAUDECODE === '1' })) add(x.level, x.check, x.detail);
     try {
       const r1h = ['ENABLE_PROMPT_CACHING_1H', 'ENABLE_PROMPT_CACHING_1H_BEDROCK'].map((n) => variableSource(n, env, srcs)).find((x) => x && NOTE_TRUTHY(x.value));
@@ -1081,6 +1264,62 @@ export function diagnose({ args = parseArgs([]), env = process.env, nowMs = Date
     } catch (e) {
       split1h = null;
     }
+  }
+  // 6c. Advice (pull only): what the last 7 days of the user's own records say could still be recovered. Never counted as a saving.
+  try {
+    const recs = adviceRecords(dataDir, nowMs);
+    const opp = advice.opportunityOf({ rows: recs.rows, prices: cfgCards.stats.pricesPerMTok, lookup: adviceLookup, flags: adviceFlags, events: recs.events, compactions: recs.compactions, icFired: icFiredOf(dataDir, eng.version) });
+    for (const x of opp.rows) rows.push({ level: x.level, check: x.check, detail: recs.partial ? `${x.detail} (partial: the time budget ended before every record was read)` : x.detail, ...(x.fix ? { fix: x.fix } : {}), ...(x.figureUsd ? { figureUsd: x.figureUsd } : {}), tier: x.tier });
+    // 0.5.0 `ttl.main`: the main cache lifetime row (what the knob asks for each kind of session, what is yours, what the records say)
+    try {
+      const askOf = (kind) => {
+        const res = policy.resolveCell({ cell: policy.makeCell({ kind }, cfgCards), cfg, defaults: r.defaults, explicit: r.explicit, shipped: pol.shipped, overlay: pol.overlay });
+        return res.active && res.knobs['ttl.main'] ? res.knobs['ttl.main'].value : null;
+      };
+      const srcs2 = settingsSrcs;
+      const userNames = [];
+      // a value equal to the plugin's own switch in force (this process's heartbeat) is the plugin's, not the user's
+      const inForce = hbForNotes && hbForNotes.switches && typeof hbForNotes.switches === 'object' ? lifecycle.switchesInForce(hbForNotes.switches) : {};
+      const isOurs = (n, x) => !!x && inForce[n] !== undefined && inForce[n] === x.value;
+      for (const n of ['CLAUDE_CODE_PROMPT_CACHE_TTL', 'FORCE_PROMPT_CACHING_5M', 'DISABLE_PROMPT_CACHING']) {
+        const x = variableSource(n, env, srcs2);
+        if (x && !isOurs(n, x) && (n === 'CLAUDE_CODE_PROMPT_CACHE_TTL' || NOTE_TRUTHY(x.value))) userNames.push(`${n} (${x.source})`);
+      }
+      const ks = (srcs2 || []).find((x) => x && typeof x.promptCacheTtl === 'string');
+      if (ks) userNames.push(`promptCacheTtl (settings ${ks.label})`);
+      const hv = variableSource('CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', env, srcs2);
+      const e1h = variableSource('ENABLE_PROMPT_CACHING_1H', env, srcs2);
+      const applied = { '5m': 0, '1h': 0, interactive5m: 0, differ: 0 };
+      const picks = {};
+      // distinct sessions (a reload writes another applied line for the same session)
+      const seenApplied = new Set();
+      const seenDiffer = new Set();
+      for (const e of recs.events) {
+        if (e.component === 'lifecycle' && e.action === 'not-applied') {
+          const k = String(e.session);
+          if (!seenDiffer.has(k)) {
+            seenDiffer.add(k);
+            applied.differ++;
+          }
+          continue;
+        }
+        if (e.component === 'ttl' && e.action === 'auto' && typeof e.why === 'string') picks[`${e.pick === '5m' ? '5m' : 'keep'}/${e.why.slice(0, 20)}`] = (picks[`${e.pick === '5m' ? '5m' : 'keep'}/${e.why.slice(0, 20)}`] || 0) + 1;
+        if (e.component === 'lifecycle' && e.action === 'applied' && e.switches && ['set', 'reSet', 'kept'].some((k) => Array.isArray(e[k]) && e[k].includes('CLAUDE_CODE_PROMPT_CACHE_TTL'))) {
+          const v = e.switches.CLAUDE_CODE_PROMPT_CACHE_TTL;
+          const k = `${v}|${String(e.session)}`;
+          if ((v === '5m' || v === '1h') && !seenApplied.has(k)) {
+            seenApplied.add(k);
+            applied[v]++;
+            if (v === '5m' && e.interactive === true) applied.interactive5m++;
+          }
+        }
+      }
+      for (const x of mainTtlRows({ asks: { headless: askOf('main-headless'), interactive: askOf('main-interactive') }, source: r.explicit['ttl.main'] || null, user: userNames, helperUser: hv && hv.value !== undefined && !isOurs('CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', hv) ?`CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL (${hv.source})` : null, enable1h: e1h && NOTE_TRUTHY(e1h.value) ? e1h.source : null, applied, headless: opp.facts.headless, picks })) rows.push(x);
+    } catch (e2) {
+      // a report row only
+    }
+  } catch (e) {
+    // a report row only
   }
   // 7. Components: the compat table, verdicts of this version, this session's breakers.
   const verdicts = verdictsOf(dataDir, eng.version);

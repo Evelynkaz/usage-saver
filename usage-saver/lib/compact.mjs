@@ -704,7 +704,7 @@ export function sizeNow(lastCtx, totalChars) {
 // contextWindowSize) and the size is 33k + 20k below the lower of the cell's window and the model's; never
 // when the loop's last request failed (`lastOk` false) or no request ran since the previous skip
 // (`sinceSkip` false).
-export function windowSkip({ trigger, kind, floor, floorIsOwn, wantWindow, size, modelWindow, lastOk = true, sinceSkip = true }) {
+export function windowSkip({ trigger, kind, floor, floorIsOwn, wantWindow, size, modelWindow, lastOk = true, sinceSkip = true, sizeSure = true }) {
   if (trigger !== 'auto') return { skip: false, reason: 'not-auto' };
   if (kind === 'teammate') return { skip: false, reason: 'teammate' };
   // The main session's window is the floor itself (B4: decided from its cell at session.start).
@@ -714,6 +714,13 @@ export function windowSkip({ trigger, kind, floor, floorIsOwn, wantWindow, size,
   if (!(Number.isFinite(modelWindow) && modelWindow > 0)) return { skip: false, reason: 'model-window-unknown' };
   if (lastOk === false) return { skip: false, reason: 'last-request-failed' };
   if (sinceSkip === false) return { skip: false, reason: 'no-request-since-skip' };
+  // 0.5.0 round X2: a compaction of this loop clearly below the firing point of the process window (the floor, held to the
+  // model's own window) shows that a LOWER limit is in force for it (another plugin's agent, inline JSON, managed settings):
+  // it is never held back. Only where the size is sure (`sizeSure`: the loop's last request size is known).
+  if (sizeSure !== false && Number.isFinite(size) && size > 0) {
+    const floorFiring = Math.min(floor, modelWindow) - STUB.firingOffset;
+    if (size < floorFiring - 20000) return { skip: false, reason: 'below-floor-firing', firing: floorFiring };
+  }
   const firing = Math.min(wantWindow, modelWindow) - STUB.firingOffset;
   // (a percent override moves the floor's firing point, never the agent's own: it is a user window choice)
   if (!(Number.isFinite(size) && size > 0) || size >= firing - 20000) return { skip: false, reason: 'near-own-window', firing };

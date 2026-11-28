@@ -219,13 +219,13 @@ test('FF R3.1: windowSeen is the window Claude Code uses when the user set one (
   assert.equal((await start(long, HEADLESS)).life.find((x) => x.action === 'applied').windowSeen.source, 'x'.repeat(20));
 });
 
-test('REG R3.1: STRONG still sets the window (433000; 333000 for a Haiku 5.5 main without agent teams; 433000 with teams), logs its rule and the read-back, and logs no windowSeen (a switch is in force)', async () => {
-  for (const [model, teams, want] of [['claude-haiku-5-5', false, '333000'], ['claude-haiku-5-5', true, '433000'], ['claude-opus-5-5', false, '433000'], ['claude-mythos-5-2', false, '433000'], ['claude-fable-5-2', false, '433000']]) {
+test('REG R3.1: STRONG still sets the window (433000; 125000 for a Haiku 5.5 main without agent teams, the step guard: its price step plus 25000; 433000 with teams), logs its rule and the read-back, and logs no windowSeen (a switch is in force)', async () => {
+  for (const [model, teams, want] of [['claude-haiku-5-5', false, '125000'], ['claude-haiku-5-5', true, '433000'], ['claude-opus-5-5', false, '433000'], ['claude-mythos-5-2', false, '433000'], ['claude-fable-5-2', false, '433000']]) {
     const f = fake({ env: { ...ENV, ...(teams ? { CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1' } : {}) }, model, files: profileFiles('strong') });
     const r = await start(f, INTERACTIVE);
     assert.deepEqual(windowSets(f.sets), [[WINDOW, want]], `${model} teams=${teams}`);
     const applied = r.life.find((x) => x.action === 'applied');
-    assert.equal(applied.rules[WINDOW], want === '333000' ? 'strong:strong-r10-window' : 'strong:strong-window');
+    assert.equal(applied.rules[WINDOW], want === '125000' ? 'window.stepGuard' : 'strong:strong-window');
     assert.deepEqual(applied.window, { tokens: Number(want), source: 'env' }, 'read back as /context reads it');
     assert.equal('windowSeen' in applied, false);
     assert.equal('windowSeen' in hbOf(f) && hbOf(f).windowSeen !== null, false);

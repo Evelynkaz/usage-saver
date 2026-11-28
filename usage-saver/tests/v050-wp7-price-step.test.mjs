@@ -22,9 +22,9 @@ test('seeded step (Haiku 5.5): requests at 99k and 120k give one line whose figu
   await request(s, { prompt: 120000 });
   const lines = shownLines(s);
   assert.equal(lines.length, 1, JSON.stringify(s.f.statuses));
-  assert.match(lines[0], /^usage-saver: /);
+  assert.equal(/usage-saver/.test(lines[0]), false, 'no name of the plugin\'s own: Claude Code prefixes the line');
   assert.match(lines[0], /claude-haiku-5-5/);
-  assert.match(lines[0], /100k prompt tokens/);
+  assert.match(lines[0], /100k-token price step/);
   assert.match(lines[0], /5x/);
   assert.match(lines[0], /\$0\.05\b/, 'the figure to two places: 0.048 -> 0.05');
   assert.match(lines[0], /estimate/i, 'worded as an estimate (I6)');
@@ -245,7 +245,7 @@ test('the learned step is the card\'s: a card with a step at 150k (factor 3) giv
   assert.deepEqual(s.f.statuses, [], '120k is under the learned step');
   await request(s, { prompt: 200000 });
   const line = shownLines(s)[0];
-  assert.match(line, /150k prompt tokens/);
+  assert.match(line, /150k-token price step/);
   assert.match(line, /3x/);
   assert.equal(hints.stepOf(s.st.cfg, HAIKU).source, 'card');
 });
@@ -429,8 +429,9 @@ test('F6 two pending hints keep their own outcomes: price-step resolves by its r
   const s = setup({ config: LOW });
   await start(s);
   const resolvers = mod.hintResolversForTest();
-  assert.deepEqual(Object.keys(resolvers), ['price-step'], 'only the built hint has a resolver');
+  assert.deepEqual(Object.keys(resolvers), ['price-step', 'cold-return'], 'each built hint has its resolver');
   assert.ok(s.st.hints.pending instanceof Map);
+  const builtColdReturn = resolvers['cold-return'];
   resolvers['cold-return'] = { followedByCompaction: false, resolve: (p) => ((p.requests += 1) >= 2 ? 'ignored' : 'keep') };
   try {
     await request(s, { prompt: 120000 });
@@ -448,7 +449,7 @@ test('F6 two pending hints keep their own outcomes: price-step resolves by its r
     const st = stateOf(s).hints;
     assert.deepEqual([st['price-step'].followed, st['price-step'].ignored, st['cold-return'].followed, st['cold-return'].ignored], [1, 0, 0, 1]);
   } finally {
-    delete resolvers['cold-return'];
+    resolvers['cold-return'] = builtColdReturn;
   }
 });
 

@@ -69,7 +69,7 @@ test('profile switches: strong, off (the plugin inert), standard, disable/enable
   assert.equal(run(['off']).code, 0);
   assert.equal(readCfg().profile, 'off');
   const off = run(['show']).out;
-  assert.match(off, /C1 rules: {3}off \(profile off\)/);
+  assert.match(off, /rules: {3}off \(profile off\)/);
   assert.doesNotMatch(off, /governor/);
   assert.match(off, /policy: profile off: no rules, nothing acts/);
   assert.equal(run(['standard']).code, 0);

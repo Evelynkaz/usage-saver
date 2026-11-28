@@ -12,8 +12,8 @@
 //     equivalent settings key, or (window) by /autocompact or --autocompact;
 //   - decided once per session: a reload of the mod re-asserts the decisions it finds in this process's
 //     heartbeat and makes no new one (PLAN A4: running agents keep what they started with).
-import { parseJsonText, shortId, joinPath, jsonErrorWithoutText } from './core.mjs';
-import { makeCell } from './policy.mjs';
+import { parseJsonText, shortId, joinPath, jsonErrorWithoutText, keptModelId } from './core.mjs';
+import { makeCell, normalizeModelId } from './policy.mjs';
 
 export const HEARTBEAT_VERSION = 1;
 // What the mod registers, in order (the heartbeat lists it; the manifest test checks it against register).
@@ -88,7 +88,7 @@ export const SWITCHES = Object.freeze([
     fixed: false,
     effect: 'no agent progress-summary requests (verify P3: 10-11 -> 0 in 9.5 min of a running agent, interactive)',
   },
-  // 0.4.0 item 2: THE ONE EXCEPTION of the hard rule. The name matches the forbidden pattern (it holds MODEL) and stays
+  // 0.4.0 item 2: THE FIRST NAMED EXCEPTION of the hard rule (the second is the last switch below). The name matches the forbidden pattern (it holds MODEL) and stays
   // forbidden for every value but the exact string `-mid_conv_system`, which only drops the mid-conversation system
   // rows capability (request rows move into user blocks; the three betas mid-conversation-tool-changes, inline-tools,
   // mid-conversation-system-clear-at drop; the advisor tool disappears). Verified byte-identical thinking,
@@ -105,10 +105,40 @@ export const SWITCHES = Object.freeze([
     exception: true,
     effect: 'no mid-conversation system rows (verify P2: turn-2 miss in every run -> in none on Fable max; -p --resume read 56% -> 99.9%); the advisor tool is not offered',
   },
+  // 0.5.0 `ttl.main`: the cache lifetime of the MAIN conversation. `nameOnly`: when the user set it, the log names it and
+  // never its value. Set together with the helper switch (`ttlPair`): never one of the two alone.
+  {
+    name: 'CLAUDE_CODE_PROMPT_CACHE_TTL',
+    knob: 'ttl.main',
+    env: (v) => (v === '5m' || v === '1h' ? v : null),
+    values: (s) => s === '5m' || s === '1h',
+    settings: ['promptCacheTtl'],
+    fixed: true,
+    nameOnly: true,
+    effect: 'the cache TTL of the main conversation (read per request)',
+  },
+  // 0.5.0 `prefix.skillChars`: THE SECOND NAMED EXCEPTION of the hard rule (the name holds BUDGET). It is the character budget of
+  // the skill listing in the first prompt, not a thinking or effort setting; written only as an integer 8000..200000 and only
+  // when the user set neither the variable nor `skillListingBudgetFraction` (`nameOnly`: a user's value is never in the log).
+  {
+    name: 'SLASH_COMMAND_TOOL_CHAR_BUDGET',
+    knob: 'prefix.skillChars',
+    env: (v) => (Number.isInteger(v) && v >= 8000 && v <= 200000 ? String(v) : null),
+    values: (s) => /^[1-9]\d{3,5}$/.test(s) && Number(s) >= 8000 && Number(s) <= 200000,
+    settings: ['skillListingBudgetFraction'],
+    fixed: true,
+    exception: true,
+    nameOnly: true,
+    effect: 'the skill listing in the first prompt is cut to this many characters (what is past the cap is listed by name only or left out, as Claude Code does)',
+  },
 ]);
-// The hard rule's one exception (SPEC 0.4.0): a forbidden-pattern name the plugin may write, and the only value it may
-// write to it. Every other forbidden name, and every other value of this one, stays impossible.
-export const HARD_RULE_EXCEPTION = Object.freeze({ name: 'CLAUDE_CODE_MODEL_CAPABILITIES', value: '-mid_conv_system' });
+// The hard rule's named exceptions (SPEC 0.5.0 I1, rulings L3): a forbidden-pattern name the plugin may write, the value rule it
+// must pass (`allows`, the same check as the switch's `values`) and why it is allowed. Every other forbidden name, and every other
+// value of these two, stays impossible.
+export const HARD_RULE_EXCEPTIONS = Object.freeze([
+  Object.freeze({ name: 'CLAUDE_CODE_MODEL_CAPABILITIES', value: '-mid_conv_system', valueRule:'exactly -mid_conv_system', allows: (s) => s === '-mid_conv_system', reason: 'drops only the mid-conversation system rows capability; thinking, effort and the model are not touched' }),
+  Object.freeze({ name: 'SLASH_COMMAND_TOOL_CHAR_BUDGET', valueRule: 'an integer 8000 to 200000 as a string', allows: (s) => /^[1-9]\d{3,5}$/.test(s) && Number(s) >= 8000 && Number(s) <= 200000, reason: 'the character budget of the skill listing; not a thinking, effort or model setting' }),
+]);
 export const SWITCH_NAMES = Object.freeze(SWITCHES.map((s) => s.name));
 
 // Variables of Claude Code that decide the same thing another way (B4 review F6; each verified in the
@@ -121,12 +151,17 @@ export const SWITCH_NAMES = Object.freeze(SWITCHES.map((s) => s.name));
 export const RELATED = Object.freeze({
   CLAUDE_CODE_AUTO_COMPACT_WINDOW: Object.freeze(['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'DISABLE_AUTO_COMPACT', 'DISABLE_COMPACT', 'CLAUDE_CODE_DISABLE_1M_CONTEXT']),
   CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: Object.freeze(['ENABLE_PROMPT_CACHING_1H', 'ENABLE_PROMPT_CACHING_1H_BEDROCK', 'FORCE_PROMPT_CACHING_5M', 'CLAUDE_CODE_PROMPT_CACHE_TTL']),
+  // `ttl.main`: the user fixing the lifetime or switching the cache off another way. `ENABLE_PROMPT_CACHING_1H` is not here:
+  // an explicit `ttl.main` value is not blocked by it (the variable only asks for the longer lifetime of the default).
+  CLAUDE_CODE_PROMPT_CACHE_TTL: Object.freeze(['FORCE_PROMPT_CACHING_5M', 'DISABLE_PROMPT_CACHING']),
 });
 export const RELATED_NAMES = Object.freeze([...new Set(Object.values(RELATED).flat())]);
 // Still respected, but Claude Code deprecated it: the log line says so.
 export const DEPRECATED_RELATED = Object.freeze(['ENABLE_PROMPT_CACHING_1H_BEDROCK']);
 // The names whose value the log never carries (the name and the source are the whole message): the ones added in 0.5.0.
-const NAME_ONLY_RELATED = new Set(['DISABLE_COMPACT', 'CLAUDE_CODE_DISABLE_1M_CONTEXT', 'CLAUDE_CODE_PROMPT_CACHE_TTL']);
+const NAME_ONLY_RELATED = new Set(['DISABLE_COMPACT', 'CLAUDE_CODE_DISABLE_1M_CONTEXT', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'DISABLE_PROMPT_CACHING']);
+// The names the helper switch ignores when `ttl.main` asks for it (see `decideSwitches`).
+const VIA_MAIN_IGNORED = new Set(['ENABLE_PROMPT_CACHING_1H', 'ENABLE_PROMPT_CACHING_1H_BEDROCK', 'CLAUDE_CODE_PROMPT_CACHE_TTL']);
 // The variables that mean "off" when set: any value but empty or 0 / false / no / off (the same reading for all three).
 const OFF_VARIABLES = new Set(['DISABLE_AUTO_COMPACT', 'DISABLE_COMPACT', 'CLAUDE_CODE_DISABLE_1M_CONTEXT']);
 const OFF_WORD = /^(0|false|no|off)$/i;
@@ -206,8 +241,12 @@ export function envValue(name, v) {
 
 // Where the user set this switch in the settings (merged over every source, `--settings` and managed
 // policy included), or null. `settings` is what `$.settings.read()` resolved.
-export function settingsSource(sw, settings) {
+// `model` (optional): the session's model where it is known. A per-model entry (`modelSettings.<id>.<key>`) then counts only
+// when its id is that model (a value saved for another model is not the user's choice for this one); with no model the
+// first entry counts, as the plugin cannot tell whose it is.
+export function settingsSource(sw, settings, model = null) {
   if (!isObj(settings)) return null;
+  const want = normalizeModelId(model);
   if (isObj(settings.env) && Object.prototype.hasOwnProperty.call(settings.env, sw.name)) return { source: 'settings env', value: envValue(sw.name, settings.env[sw.name]) };
   for (const entry of sw.settings) {
     // a string is a key whose presence is the choice; an object adds a predicate on the value and may keep the value out
@@ -222,7 +261,7 @@ export function settingsSource(sw, settings) {
     }
     const [top, , leaf] = key.split('.');
     if (!isObj(settings[top])) continue;
-    for (const [id, entry] of Object.entries(settings[top])) if (has(entry, leaf)) return { source: `settings ${top}.${id}.${leaf}`, value: envValue(sw.name, entry[leaf]) };
+    for (const [id, entry] of Object.entries(settings[top])) if (has(entry, leaf) && (want === null || normalizeModelId(id) === want)) return { source: `settings ${top}.${id}.${leaf}`, value: envValue(sw.name, entry[leaf]) };
   }
   return null;
 }
@@ -230,6 +269,9 @@ export function settingsSource(sw, settings) {
 // What `$.env.get` cannot tell (the read failed): such a switch is never set.
 export const UNKNOWN = 'unknown';
 const OURS = new Set(['set', 're-set', 'kept']);
+// The source a window decision carries after the person typed `/autocompact <value>` and the plugin withdrew its own window
+// for the rest of the process: the window is then the user's (a new session of this process, `/clear`, keeps it so).
+export const SLASH_WINDOW_SOURCE = 'slash command /autocompact';
 
 // One decision per switch, in SWITCHES order: { name, knob, action, value?, source?, note? }.
 //   set      the plugin sets `value` (policy asks, nobody else set it)
@@ -255,9 +297,18 @@ const OURS = new Set(['set', 're-set', 'kept']);
 //   lowered       { SWITCH: value } a value this plugin itself put in force for a moment in this process and had
 //                 not put back when the mod reloaded (B9b review F7: the cold cut's window; its marker file says
 //                 so): on a reload that value is the plugin's, and its own session value is set again
+//   model         the session's model where known (a per-model settings entry for another model is not the user's choice)
 //   cliWindow     whether `--autocompact` is on the process's command line: true, false (read, not there; the
 //                 default: nothing asked), or UNKNOWN (could not be read: the window in force decides)
-export function decideSwitches({ desired = [], env = {}, settings = null, windowSource = null, prior = null, sessionId = null, related = {}, inherited = {}, lowered = {}, cliWindow = false }) {
+// Whether the model really changed since the prior decision: both known and normalising to different ids (an unknown model on
+// either side is no change: a guard that cannot see the model's window must not re-set above the step on a false "changed").
+function modelChanged(prior, model) {
+  const a = prior && typeof prior.model === 'string' ? normalizeModelId(prior.model) : null;
+  const b = typeof model === 'string' ? normalizeModelId(keptModelId(model)) : null;
+  return !!a && !!b && a !== b;
+}
+
+export function decideSwitches({ desired = [], env = {}, settings = null, windowSource = null, prior = null, sessionId = null, related = {}, inherited = {}, lowered = {}, cliWindow = false, model = null }) {
   const want = Object.fromEntries(desired.map((d) => [d.name, d]));
   const reload = !!prior && prior.session === sessionId;
   const out = [];
@@ -266,13 +317,29 @@ export function decideSwitches({ desired = [], env = {}, settings = null, window
     const ours = isObj(p) && OURS.has(p.action) && allowedSwitchValue(sw.name, p.value);
     const now = env[sw.name];
     const base = { name: sw.name, knob: sw.knob };
-    if (ours && now === p.value) {
-      // The result of the set that put it in force travels with it, so a later reload still knows it.
-      out.push({ ...base, action: 'kept', value: p.value, note: 'set by this plugin earlier in this process', ...(typeof p.result === 'string' ? { result: p.result } : {}) });
+    // A new session of this process (`/clear`, a resume) with a model that changed: the plugin's own window was chosen by the
+    // step guard, or the guard now asks for another value: the window is set for the new model. Never at a reload (it decides
+    // nothing new) and never for a value that is not the plugin's own (that is the `ours` check).
+    if (!reload && ours && now === p.value && sw.name === 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' && want[sw.name] && want[sw.name].value !== p.value && (want[sw.name].rule === 'window.stepGuard' || (p.rule === 'window.stepGuard' && modelChanged(prior, model)))) {
+      out.push({ ...base, action: 're-set', value: want[sw.name].value, rule: want[sw.name].rule, note: 'the model changed: the window is set for the new model' });
       continue;
     }
-    if (reload && ours && isObj(lowered) && typeof lowered[sw.name] === 'string' && now === lowered[sw.name] && now !== p.value) {
-      out.push({ ...base, action: 're-set', value: p.value, note: "this plugin's own lowered value (a cold cut) was still in force after a reload" });
+    if (ours && now === p.value) {
+      // The result of the set that put it in force travels with it, so a later reload still knows it.
+      // (a window the step guard chose keeps saying so across /clear: the new session id's event carries the flag)
+      out.push({ ...base, action: 'kept', value: p.value, note: 'set by this plugin earlier in this process', ...(typeof p.result === 'string' ? { result: p.result } : {}), ...(sw.name === 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' && p.rule === 'window.stepGuard' ? { rule: 'window.stepGuard' } : {}) });
+      continue;
+    }
+    // (the marker is per process: a new session of the same process, such as `/clear` soon after a cut, finds the same lowered value)
+    if (!!prior && ours && isObj(lowered) && typeof lowered[sw.name] === 'string' && now === lowered[sw.name] && now !== p.value) {
+      const again = !reload && want[sw.name] && Number.isInteger(Number(want[sw.name].value)) ? want[sw.name] : null;
+      out.push({ ...base, action: 're-set', value: again ? again.value : p.value, ...(again && again.rule ? { rule: again.rule } : {}), note: reload ? "this plugin's own lowered value (a cold cut) was still in force after a reload" : "this plugin's own lowered value (a cold cut) was still in force at a new session of this process" });
+      continue;
+    }
+    // The person typed `/autocompact <value>` earlier in this process and the plugin withdrew its window: it stays the user's
+    // (at a reload and at a new session of the process alike); nothing is set, and the first line already said so.
+    if (sw.name === 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' && isObj(p) && p.source === SLASH_WINDOW_SOURCE && (p.action === 'respect' || p.action === 'carried')) {
+      out.push({ ...base, action: 'carried', source: SLASH_WINDOW_SOURCE, note: 'the person set the window with /autocompact' });
       continue;
     }
     if (reload) {
@@ -298,11 +365,14 @@ export function decideSwitches({ desired = [], env = {}, settings = null, window
       continue;
     }
     if (now !== undefined) {
-      if (inherited[sw.name]) out.push({ ...base, action: 'inherited', source: `process ${inherited[sw.name]}`, value: envValue(sw.name, now) });
-      else out.push({ ...base, action: 'respect', source: 'env', value: envValue(sw.name, now) });
+      const shown = sw.nameOnly ? {} : { value: envValue(sw.name, now) };
+      if (inherited[sw.name]) out.push({ ...base, action: 'inherited', source: `process ${inherited[sw.name]}`, ...shown });
+      else out.push({ ...base, action: 'respect', source: 'env', ...shown });
       continue;
     }
-    const rel = (RELATED[sw.name] || []).filter((n) => related[n] === UNKNOWN || (related[n] !== undefined && relatedIsChoice(n, related[n])));
+    // `ttl.main` asks for the helper too (`viaMain`, after `ttlPair` read the user's values): the variables that only
+    // say which lifetime the DEFAULT should be do not block it
+    const rel = (RELATED[sw.name] || []).filter((n) => !(d.viaMain && VIA_MAIN_IGNORED.has(n)) && (related[n] === UNKNOWN || (related[n] !== undefined && relatedIsChoice(n, related[n]))));
     if (rel.some((n) => related[n] === UNKNOWN)) {
       out.push({ ...base, action: UNKNOWN, note: `the environment could not be read (${rel.find((n) => related[n] === UNKNOWN)})` });
       continue;
@@ -315,9 +385,9 @@ export function decideSwitches({ desired = [], env = {}, settings = null, window
       out.push({ ...base, action: UNKNOWN, note: 'the settings could not be read' });
       continue;
     }
-    const s = settingsSource(sw, settings);
+    const s = settingsSource(sw, settings, model);
     if (s) {
-      out.push({ ...base, action: 'respect', source: s.source, value: s.value });
+      out.push({ ...base, action: 'respect', source: s.source, ...(sw.nameOnly ? {} : { value: s.value }) });
       continue;
     }
     if (sw.name === 'CLAUDE_CODE_AUTO_COMPACT_WINDOW') {
@@ -343,7 +413,7 @@ export function decideSwitches({ desired = [], env = {}, settings = null, window
         continue;
       }
     }
-    out.push({ ...base, action: 'set', value: d.value, rule: d.rule, ...(sw.name === 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' && cliWindow === UNKNOWN ? { note: 'the command line of this process could not be read; the window in force showed no session value (a --autocompact auto would not be seen here)' } : {}) });
+    out.push({ ...base, action: 'set', value: d.value, rule: d.rule, ...(d.viaMain ? { viaMain: true } : {}), ...(sw.name === 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' && cliWindow === UNKNOWN ? { note: 'the command line of this process could not be read; the window in force showed no session value (a --autocompact auto would not be seen here)' } : {}) });
   }
   return out;
 }
@@ -372,6 +442,36 @@ export function windowChoice({ mainCell, mainKnobs, teams, teammateKnobs }) {
   if (!(mk && valid(mk.value))) return { value: null, rule: null, reason: 'the policy sets no window for the main session cell', quiet: true };
   return { value: mk.value, rule: mk.source, reason: 'the main session cell' };
 }
+
+// 0.5.0 the STRONG step guard (pure). `choice` is the `windowChoice` result, `on` the knob (`window.stepGuard` is `on`), `lo` the
+// model's price step (the prompt size above which a request costs more: lib/hints.mjs `stepOf`), `observed` the model's window as
+// Claude Code reported it (this session's own read, else the card's), or null. The value the plugin then wants = floor(lo) +
+// the compaction offset - 8000, held to [100000, the observed window]; the cell's own window wins when it is lower. Only the VALUE changes: whether the plugin may set it is still decided by
+// `decideSwitches` (a window of the user's, from any source, wins). No step, no observed window or the knob off: `choice` as it is.
+export const STEP_GUARD_EARLY = 8000;
+export const STEP_GUARD_OFFSET = 33000;
+// A source word of a knob (lib/policy.mjs resolveCell): 'default' = nobody set it; `standard:<id>` / `strong:<id>` = a shipped
+// rule; anything else (the user's config key, their policy.json, a constraint) is the user's.
+const shippedSource = (s) => typeof s === 'string' && /^(standard|strong):/.test(s);
+const userSource = (s) => typeof s === 'string' && s !== 'default' && !shippedSource(s);
+// (the pure function: the value is where Claude Code's compaction FIRES STEP_GUARD_EARLY tokens below the step: Claude Code
+// compacts `offset` tokens below the window (the card's own offset where known, else STEP_GUARD_OFFSET); with the usual offset
+// the window is the step plus 25000.) `windowSource` / `guardSource`: the sources of the knobs `window.tokens` and
+// `window.stepGuard`. A window that comes from the USER (a number or an explicit null) is never replaced; only a window a shipped
+// rule asked for is lowered; where nobody asks for a window the guard sets its value only when the USER turned the guard on.
+export function stepGuardWindow({ choice, on, lo, observed, offset, windowSource, guardSource }) {
+  const same = { ...choice, guarded: false };
+  if (on !== true || !isFiniteNum(lo) || lo <= 0 || !isFiniteNum(observed) || observed <= 0) return same;
+  if (userSource(windowSource)) return same;
+  const off = isFiniteNum(offset) && offset > 0 ? Math.floor(offset) : STEP_GUARD_OFFSET;
+  const want = Math.min(Math.max(Math.floor(lo) + off - STEP_GUARD_EARLY, 100000), Math.floor(observed), 1000000);
+  if (want < 100000) return same;
+  if (choice && Number.isInteger(choice.value)) {
+    if (choice.value <= want) return same;
+  } else if (!userSource(guardSource)) return same;
+  return { value: want, rule: 'window.stepGuard', reason: 'the price step of the model: compaction fires 8000 tokens below it (window.stepGuard)', guarded: true };
+}
+const isFiniteNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
 // The teammate cell the process window is chosen from when agent teams are on (WP5 D3): a teammate cell of class r025
 // (long teammates carry the cost, project decision) built from a class hint, with no model and no family, so no table is
@@ -495,7 +595,7 @@ export function makeHeartbeat({ plan, pluginVersion = null, modVersion = null, e
     outcome: plan.outcome,
     skipReason: plan.skipReason || null,
     cell: plan.cell || null,
-    model: plan.model || null,
+    model: keptModelId(plan.model),
     // 0.5.0 WP5 (D7a): the `[1m]` flag the session's model choice carried, only when set.
     ...(plan.modelOneM ? { oneM: true } : {}),
     // 0.5.0 WP5: the learned card of the session model (key, class and where it came from, price source), when it has one.
@@ -537,9 +637,63 @@ export function otherProcessValues({ heartbeats = [], ownPid = null, env = {} })
 // SWITCHES order (logs, heartbeat); only the set loop follows this list.
 export const SET_ORDER = Object.freeze([
   'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
+  'CLAUDE_CODE_PROMPT_CACHE_TTL',
   'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL',
-  ...SWITCHES.map((s) => s.name).filter((n) => n !== 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' && n !== 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL'),
+  ...SWITCHES.map((s) => s.name).filter((n) => n !== 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' && n !== 'CLAUDE_CODE_PROMPT_CACHE_TTL' && n !== 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL'),
 ]);
+
+// 0.5.0 `ttl.main`: the two cache lifetimes move together (the main conversation's and the helpers', one value), or
+// neither does. Pure. Inputs: `mainValue` ('5m' | '1h' | other = not asked), `sessionKnob` (the `ttl.session` value),
+// `env` ({ NAME: string | undefined | UNKNOWN } of the switches), `related`, `settings` (or null), `prior` (this
+// process's heartbeat, or null: a value the plugin itself set earlier in this process is never the user's).
+// Answers { main, helper, skip }: the value for each (null: not by this knob) and why neither moves:
+//   'user-main'      the user fixed the main lifetime (the variable, `promptCacheTtl`, `FORCE_PROMPT_CACHING_5M` or
+//                    `DISABLE_PROMPT_CACHING`): the main switch is respected by name and the helper is left alone
+//   'helpers-differ' the user's helper value, or `ttl.session`, asks another lifetime: neither moves
+const MAIN_SWITCH = 'CLAUDE_CODE_PROMPT_CACHE_TTL';
+const HELPER_SWITCH = 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL';
+//   'user-1h'        (only where the cell's own value was `auto`, `auto: true`) the user set ENABLE_PROMPT_CACHING_1H or its
+//                    Bedrock form, or it cannot be read: `auto` never overrides a cache variable of the user, so neither moves
+//                    (`source` the variable's name, `unreadable` true where it could not be read). An explicit 5m / 1h is
+//                    not blocked by it (L-b).
+export function ttlPair({ mainValue, sessionKnob = 'keep', env = {}, related = {}, settings = null, prior = null, auto = false } = {}) {
+  if (mainValue !== '5m' && mainValue !== '1h') return { main: null, helper: null, skip: null };
+  const ours = (name) => {
+    const q = prior && isObj(prior.switches) ? prior.switches[name] : null;
+    return isObj(q) && OURS.has(q.action) && allowedSwitchValue(name, q.value) && env[name] === q.value;
+  };
+  const ownMain = ours(MAIN_SWITCH);
+  const unreadable = settings === null || env[MAIN_SWITCH] === UNKNOWN || (RELATED[MAIN_SWITCH] || []).some((n) => related[n] === UNKNOWN);
+  const userMain = (env[MAIN_SWITCH] !== undefined && !ownMain)
+    || (RELATED[MAIN_SWITCH] || []).some((n) => related[n] !== undefined && relatedIsChoice(n, related[n]))
+    || !!settingsSource(BY_NAME[MAIN_SWITCH], settings);
+  // the user's own main lifetime is checked first, so the respected line names it where ENABLE_PROMPT_CACHING_1H is set too
+  if (auto === true && !(userMain && !unreadable)) {
+    for (const n of ['ENABLE_PROMPT_CACHING_1H', 'ENABLE_PROMPT_CACHING_1H_BEDROCK']) {
+      if (related[n] === UNKNOWN) return { main: null, helper: null, skip: 'user-1h', source: n, unreadable: true };
+      if (related[n] !== undefined && relatedIsChoice(n, related[n])) return { main: null, helper: null, skip: 'user-1h', source: n };
+    }
+  }
+  if (unreadable) return { main: mainValue, helper: null, skip: null };
+  if (userMain) return { main: mainValue, helper: null, skip: 'user-main' };
+  const hv = env[HELPER_SWITCH];
+  const hs = ours(HELPER_SWITCH) ? null : settingsSource(BY_NAME[HELPER_SWITCH], settings);
+  const userHelper = hv === UNKNOWN ? UNKNOWN : hv !== undefined && !ours(HELPER_SWITCH) ? envValue(HELPER_SWITCH, hv) : hs ? hs.value : undefined;
+  const asks = sessionKnob === '5m' || sessionKnob === '1h' ? sessionKnob : null;
+  if ((asks !== null && asks !== mainValue) || (userHelper !== undefined && userHelper !== mainValue)) return { main: null, helper: null, skip: 'helpers-differ' };
+  return { main: mainValue, helper: userHelper === undefined ? mainValue : null, skip: null };
+}
+
+// `desired` (desiredSwitches) after `ttlPair`: 'helpers-differ' takes the main switch out; a helper value of the pair
+// replaces the helper entry (flagged `viaMain`, so its decision ignores the variables ttlPair already read).
+export function withTtlPair(desired, pair) {
+  if (!pair) return desired;
+  const main = desired.find((d) => d.name === MAIN_SWITCH);
+  if (pair.skip === 'helpers-differ' || pair.skip === 'user-1h') return desired.filter((d) => d.name !== MAIN_SWITCH);
+  if (!main || !pair.helper) return desired;
+  const rest = desired.filter((d) => d.name !== HELPER_SWITCH);
+  return [...rest, { name: HELPER_SWITCH, knob: main.knob, value: pair.helper, rule: main.rule, viaMain: true }];
+}
 
 // The label `decideSwitches` gives a switch whose variable was already set, applied after the fact (the heartbeat scan
 // that finds the other process runs after the sets): a `respect` decision with source `env` whose name is in

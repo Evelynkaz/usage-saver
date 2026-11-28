@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "EXAMPLE overlay for a team workflow whose teammates are named <seat>-<zone> (m1- .. m5-) and challengers r5-<zone>. Documentation only: nothing loads it. To use it, copy it to <data>/policy.json (or append its rules there); /usage-saver:profile cell --name m1-zone shows the effect. It sets no effort, thinking or model: those are not knobs. For a hunter workspace, the companion config/examples/team-workflow.config.json (copy its keys into <data>/config.json) also keeps re/ and bin/ (decompiled and binary-tool folders) untrimmed, beside the default src/ and src-latest/.",
+  "description": "Example overlay for a team workflow whose teammates are named <seat>-<zone> (m1- .. m5-) and challengers r5-<zone>. Documentation only: nothing loads it. To use it, copy it to <data>/policy.json (or append its rules there); /usage-saver:profile cell --name m1-zone shows the effect. It sets no effort, thinking or model: those are not knobs. For a workspace of decompiled code, the companion config/examples/team-workflow.config.json (copy its keys into <data>/config.json) also keeps re/ and bin/ (decompiled and binary-tool folders) untrimmed, beside the default src/ and src-latest/.",
   "rules": [
     {
       "id": "team-members",

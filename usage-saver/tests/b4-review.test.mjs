@@ -257,12 +257,13 @@ test('F6: CLAUDE_AUTOCOMPACT_PCT_OVERRIDE / DISABLE_AUTO_COMPACT keep the window
     assert.equal(r.sets.CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, undefined, name);
     assert.ok(r.life.some((x) => x.action === 'respected-user-value' && x.source === `env (related): ${name}`), name);
   }
-  assert.deepEqual([...lc.RELATED_NAMES].sort(), ['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'CLAUDE_CODE_DISABLE_1M_CONTEXT', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'DISABLE_AUTO_COMPACT', 'DISABLE_COMPACT', 'ENABLE_PROMPT_CACHING_1H', 'ENABLE_PROMPT_CACHING_1H_BEDROCK', 'FORCE_PROMPT_CACHING_5M']);
-  // Each is read by a literal $.env.get on its own line (authoring rule M0.1), and never set.
+  assert.deepEqual([...lc.RELATED_NAMES].sort(), ['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'CLAUDE_CODE_DISABLE_1M_CONTEXT', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'DISABLE_AUTO_COMPACT', 'DISABLE_COMPACT', 'DISABLE_PROMPT_CACHING', 'ENABLE_PROMPT_CACHING_1H', 'ENABLE_PROMPT_CACHING_1H_BEDROCK', 'FORCE_PROMPT_CACHING_5M']);
+  // Each is read by a literal $.env.get on its own line (authoring rule M0.1), and never set (0.5.0 `ttl.main`: but the
+  // main cache lifetime variable, which the plugin sets itself from that knob by one literal line of its own).
   const src = fs.readFileSync(path.join(ROOT, 'hooks', 'mod.mjs'), 'utf8');
   for (const n of lc.RELATED_NAMES) {
     assert.equal(src.split('\n').filter((l) => l.includes(`$.env.get('${n}')`)).length, 1, n);
-    assert.ok(!src.includes(`$.env.set('${n}'`), n);
+    if (n !== 'CLAUDE_CODE_PROMPT_CACHE_TTL') assert.ok(!src.includes(`$.env.set('${n}'`), n);
   }
 });
 

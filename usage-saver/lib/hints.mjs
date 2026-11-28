@@ -10,7 +10,8 @@
 //
 // Two hints exist: `price-step` (built here) and `cold-return` (a later round adds its text and trigger the same way: a figure, the
 // same `mayShow`, the same state and events).
-import { priceFor, costOf, ctxOf } from './telemetry.mjs';
+import { priceFor, costOf, ctxOf, TTL_MS } from './telemetry.mjs';
+import { SUMMARY_IN, summaryOutRange } from './summary.mjs';
 import { HINT_IDS as KNOWN_IDS } from './core.mjs';
 
 export const HINT_IDS = [...KNOWN_IDS];
@@ -247,14 +248,104 @@ export function priceStepFigure(usages, x) {
 // The status line of a crossed step: plain words, the model's id as the rest of the plugin names it, the step in thousands of
 // tokens, the factor, the estimate to the cent, the way out. No path and no user text (I7). Null with no figure of at least a
 // cent (no `$0.00` line) or no valid step.
-export function priceStepText({ modelId, step, figureUsd }) {
+export function priceStepText({ modelId, step, figureUsd, inputRatio }) {
   if (!validStep(step) || !fin(figureUsd)) return null;
   const usd = Number(figureUsd.toFixed(2));
   if (!(usd >= 0.01)) return null;
   const id = String(typeof modelId === 'string' ? modelId : '').replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 60);
   if (id === '') return null;
-  const factor = Number(step.factor.toFixed(1));
-  return `usage-saver: this session's requests are above ${id}'s price step (${Math.round(step.lo / 1000)}k prompt tokens): they cost ${factor}x, about $${usd.toFixed(2)} more than below it so far (an estimate). /compact usually brings the context under it.`;
+  const factor = Number((fin(inputRatio) && inputRatio > 1 ? inputRatio : step.factor).toFixed(1));
+  // the ratio is of the INPUT price (the long input price over the base input price): other token kinds may rise by another ratio
+  // the figure and the action come first (the status line is cut at the terminal's width), the explanation after; Claude Code
+  // prefixes the line itself, so no name of the plugin's own
+  return `About $${usd.toFixed(2)} extra so far (an estimate): /compact usually brings prompts under the ${Math.round(step.lo / 1000)}k-token price step of ${id}, where input costs ${factor}x.`;
+}
+
+// The ratio the text names: the step's own long INPUT price over the effective card's base input price, where both are known
+// (a learned card's base against a seed step's long prices, or a user's own entry, can differ from the step's `factor`); else
+// the step's factor, which is itself the input ratio of the entry that carries the step.
+export function inputRatio(x) {
+  if (!validPricing(x)) return null;
+  if (x.long && fin(x.long.input) && fin(x.base.input) && x.base.input > 0) {
+    const r = x.long.input / x.base.input;
+    if (fin(r) && r > 1) return r;
+  }
+  return x.step.factor;
+}
+
+// ---------------------------------------------------------------- the `cold-return` figure and text
+
+// How long a cache entry of this lifetime ('5m' | '1h') lives, in ms; null for an unknown lifetime.
+export const cacheLifeMs = (ttl) => (ttl === '5m' || ttl === '1h' ? TTL_MS[ttl] : null);
+
+// The ends of the range of a compaction at a cold return (the cold-return cost model): the summary written is the cheap, central or dear one, and
+// POST tokens of the new conversation are written after it (40k central, 20k at the cheap end, 80k at the dear end). The advice
+// rows (lib/advice.mjs `coldReturnFacts`) and the status line use this one table and `compactFirstUsd`.
+export const COLD_ENDS = Object.freeze({ central: { s: 'central', post: 40000 }, hi: { s: 'cheap', post: 20000 }, lo: { s: 'dear', post: 80000 } });
+
+const writePrice = (p, ttl) => (ttl === '1h' ? p.cacheWrite1h : p.cacheWrite5m);
+
+// What compacting FIRST costs when the cache has lapsed (the cold-return cost model): the whole context N sent as plain input and 7,300 more
+// tokens (priced at the card of N + 7,300), the summary written as output, then POST tokens written at the lifetime `ttl`
+// (priced at the card of POST). `{ central, hi, lo }` in USD (`hi` = the cheap end, `lo` = the dear end), or null where any of
+// the prices is missing.
+export function compactFirstUsd({ model, ctx, ttl, prices }) {
+  if (!(fin(ctx) && ctx > 0)) return null;
+  const p1 = priceFor(model, prices, ctx + SUMMARY_IN);
+  if (!p1) return null;
+  const range = summaryOutRange(ctx);
+  const out = {};
+  for (const [k, e] of Object.entries(COLD_ENDS)) {
+    const pp = priceFor(model, prices, e.post);
+    if (!pp) return null;
+    out[k] = (ctx * p1.input + SUMMARY_IN * p1.input + range[e.s] * p1.output + e.post * writePrice(pp, ttl)) / 1e6;
+  }
+  return fin(out.central) && fin(out.hi) && fin(out.lo) ? out : null;
+}
+
+// What starting over costs: the start prefix (`startCtx` tokens) written at the write price of the lifetime `ttl`, at the price card
+// of that size. Null where the model has no price or the size is unknown. The one place of this figure (the status line and the
+// advice rows both use it).
+export function clearUsdOf({ model, startCtx, ttl, prices }) {
+  if (!(fin(startCtx) && startCtx > 0)) return null;
+  const ps = priceFor(model, prices, startCtx);
+  const c = ps ? (startCtx * writePrice(ps, ttl)) / 1e6 : null;
+  return fin(c) ? c : null;
+}
+
+// What the next message costs when it must write the context again, against the alternatives (all estimates, list prices, the
+// card of each size, the cache write at the lifetime in force): `continueUsd` = ctx at the write price; `compactUsd` = compacting
+// first (the central figure), only where it is cheaper than continuing at the central AND the dear end of its range is priced,
+// else null; `clearUsd` = a fresh start of `startCtx` tokens (null when unknown; a new task, not a way to go on). `figureUsd` =
+// continuing minus compacting first (null where compacting first is not offered: starting over is no way to go on with the same
+// task, so it never makes a figure). Null with no usable price at all (never $0).
+export function coldReturnCost({ model, ctx, ttl, prices, startCtx }) {
+  if (cacheLifeMs(ttl) === null || !(fin(ctx) && ctx > 0)) return null;
+  const px = priceFor(model, prices, ctx);
+  if (!px) return null;
+  const continueUsd = (ctx * writePrice(px, ttl)) / 1e6;
+  if (!fin(continueUsd) || !(continueUsd > 0)) return null;
+  const cf = compactFirstUsd({ model, ctx, ttl, prices });
+  const compactUsd = cf && cf.central < continueUsd ? cf.central : null;
+  const c = clearUsdOf({ model, startCtx, ttl, prices });
+  const clearUsd = c !== null && c < continueUsd ? c : null;
+  return { continueUsd, compactUsd, clearUsd, figureUsd: compactUsd !== null ? continueUsd - compactUsd : null };
+}
+
+const money = (v) => (v < 0.005 ? 'under $0.01' : `about $${v.toFixed(2)}`);
+
+// The status line of a lapsed cache: plain words, the model's id as the rest of the plugin names it, what the next message
+// writes, then the way to go on with the same task (compacting first: a summary replaces the conversation) and, where its figure is
+// known, a new task (/clear drops the conversation), each worded as an estimate and never as a promise. No path and no user text
+// (I7). Null with no compact-first figure to name, or no figure of at least a cent (no `$0.00` line).
+export function coldReturnText({ modelId, ctx, continueUsd, compactUsd, clearUsd }) {
+  if (!(fin(ctx) && ctx > 0) || !fin(continueUsd) || !(continueUsd >= 0.005) || !fin(compactUsd)) return null;
+  const id = String(typeof modelId === 'string' ? modelId : '').replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 60);
+  if (id === '') return null;
+  const same = 'Same task: /compact first (a summary replaces the conversation).';
+  const fresh = fin(clearUsd) ? ` New task: /clear, ${money(clearUsd)}.` : '';
+  // both figures and the action come first (the line is cut at the terminal's width); no name of the plugin's own
+  return `Cache expired: next message ${money(continueUsd)}, /compact first ${money(compactUsd)} (estimates). ${same}${fresh} Your next message writes about ${Math.round(ctx / 1000)}k tokens again (${id}).`;
 }
 
 // The `profile show` line: what the hints do now, in plain words.

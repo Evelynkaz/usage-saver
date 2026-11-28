@@ -19,7 +19,7 @@ import { ROOT, DEFAULTS, tmpDir, rm, write, bigMarkdown, bigOutput, hookInput } 
 import * as lc from '../lib/lifecycle.mjs';
 import * as fg from '../lib/foreground.mjs';
 import { fake, capture, runStep, runSpawn, runStart } from './mod-fake.mjs';
-import { ENV_ALLOWLIST, FORBIDDEN_ENV, HARD_RULE_EXCEPTION, forbiddenOk, deepFreeze, MODELS, EFFORTS, AGENTS, PRESETS, driveMatrix, expectCells } from './hard-rule-matrix.mjs';
+import { ENV_ALLOWLIST, FORBIDDEN_ENV, HARD_RULE_EXCEPTION, HARD_RULE_EXCEPTIONS, forbiddenOk, deepFreeze, MODELS, EFFORTS, AGENTS, PRESETS, driveMatrix, expectCells } from './hard-rule-matrix.mjs';
 
 test('the shipped defaults: no effort governor; profiles are off, standard, strong, safe; no profile switch or variable changes effort', () => {
   assert.equal('effort' in DEFAULTS, false);
@@ -97,15 +97,22 @@ test('static: the plugin sets no environment name outside the allowlist, none th
       assert.ok(lit, `$.env.set name must be a string literal: ${arg}`);
       assert.ok(ENV_ALLOWLIST.includes(lit[2]), `${lit[2]} is not in the allowlist`);
       // 0.4.0: the one forbidden-named exception, and only with its one value as a literal on the same line.
-      if (lit[2] === HARD_RULE_EXCEPTION.name) assert.match(code, /\benv\.set\('CLAUDE_CODE_MODEL_CAPABILITIES', '-mid_conv_system'\);/);
+      // 0.5.0: two named exceptions: the first with its one value as a literal on the same line, the second with the value
+      // the closed check already passed (a variable, never a literal that could differ).
+      if (lit[2] === HARD_RULE_EXCEPTIONS[0].name) assert.match(code, /\benv\.set\('CLAUDE_CODE_MODEL_CAPABILITIES', '-mid_conv_system'\);/);
+      else if (lit[2] === HARD_RULE_EXCEPTIONS[1].name) assert.match(code, /\benv\.set\('SLASH_COMMAND_TOOL_CHAR_BUDGET', value\);/);
       else assert.doesNotMatch(lit[2], FORBIDDEN_ENV);
       seen.push(lit[2]);
     }
     for (const line of code.split('\n')) assert.ok((line.match(/\benv\s*\.\s*set\s*\(/g) || []).length <= 1, `${file}: one env.set per line`);
   }
   assert.deepEqual([...seen].sort(), [...ENV_ALLOWLIST].sort(), 'each allowlisted name has exactly one $.env.set line');
-  for (const name of ENV_ALLOWLIST) if (name !== HARD_RULE_EXCEPTION.name) assert.doesNotMatch(name, FORBIDDEN_ENV);
-  assert.deepEqual(ENV_ALLOWLIST.filter((n) => FORBIDDEN_ENV.test(n)), [HARD_RULE_EXCEPTION.name], 'exactly one forbidden-named switch: the exception');
+  assert.equal(HARD_RULE_EXCEPTIONS.length, 2, 'exactly two named exceptions');
+  for (const name of ENV_ALLOWLIST) if (!HARD_RULE_EXCEPTIONS.some((x) => x.name === name)) assert.doesNotMatch(name, FORBIDDEN_ENV);
+  assert.deepEqual(ENV_ALLOWLIST.filter((n) => FORBIDDEN_ENV.test(n)), HARD_RULE_EXCEPTIONS.map((x) => x.name), 'exactly the two named exceptions are forbidden-named switches');
+  assert.deepEqual(lc.HARD_RULE_EXCEPTIONS.map((x) => x.name), HARD_RULE_EXCEPTIONS.map((x) => x.name), 'the same two in the code');
+  assert.equal(lc.HARD_RULE_EXCEPTIONS.length, 2);
+  for (const x of lc.HARD_RULE_EXCEPTIONS) assert.ok(typeof x.reason === 'string' && x.reason !== '' && typeof x.valueRule === 'string' && x.valueRule !== '', `${x.name}: a value rule and a reason`);
 });
 
 test('static: every model / effort / thinking variable of Claude Code 2.1.330 is impossible to set (forbidden pattern, off the allowlist, refused by the value check)', () => {
@@ -151,12 +158,12 @@ test('setSwitch (the only $.env.set site) refuses any name off the allowlist and
   const fx = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests', 'fixtures', 'cc-2.1.330-env-model-effort-thinking.json'), 'utf8'));
   const f = fake({ env: {} });
   for (const name of fx.names) for (const v of ['claude-opus-5-5', 'max', '0', 'off']) assert.ok((await mod.setSwitch(f.$, name, v)).refused, `${name}=${v}`);
-  for (const [name, v] of [['CLAUDE_CODE_AUTO_COMPACT_WINDOW', '50'], ['CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'max'], ['CLAUDE_CODE_TOTAL_TOKENS_REMINDER', 'padded-countdown'], ['CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION', 'true'], ['CLAUDE_CODE_ENABLE_AWAY_SUMMARY', '1'], ['CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', '24h'], ['CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', undefined]]) {
+  for (const [name, v] of [['CLAUDE_CODE_AUTO_COMPACT_WINDOW', '50'], ['CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'max'], ['CLAUDE_CODE_TOTAL_TOKENS_REMINDER', 'padded-countdown'], ['CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION', 'true'], ['CLAUDE_CODE_ENABLE_AWAY_SUMMARY', '1'], ['CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', '24h'], ['CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', undefined], ['CLAUDE_CODE_PROMPT_CACHE_TTL', '24h'], ['CLAUDE_CODE_PROMPT_CACHE_TTL', 'auto'], ['SLASH_COMMAND_TOOL_CHAR_BUDGET', '7999'], ['SLASH_COMMAND_TOOL_CHAR_BUDGET', '200001'], ['SLASH_COMMAND_TOOL_CHAR_BUDGET', '012000'], ['SLASH_COMMAND_TOOL_CHAR_BUDGET', '12000.5'], ['SLASH_COMMAND_TOOL_CHAR_BUDGET', 'max'], ['SLASH_COMMAND_TOOL_CHAR_BUDGET', '']]) {
     assert.ok((await mod.setSwitch(f.$, name, v)).refused, `${name}=${v}`);
   }
   assert.deepEqual(f.sets, [], 'nothing reached the engine');
-  for (const [name, v] of [['CLAUDE_CODE_AUTO_COMPACT_WINDOW', '433000'], ['CLAUDE_CODE_TOTAL_TOKENS_REMINDER', 'off'], ['CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION', 'false'], ['CLAUDE_CODE_ENABLE_AWAY_SUMMARY', '0'], ['CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', '1h'], ['CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES', '1'], ['CLAUDE_CODE_MODEL_CAPABILITIES', '-mid_conv_system']]) assert.deepEqual(await mod.setSwitch(f.$, name, v), {});
-  assert.equal(f.sets.length, 7, 'the allowed ones do (not vacuous)');
+  for (const [name, v] of [['CLAUDE_CODE_AUTO_COMPACT_WINDOW', '433000'], ['CLAUDE_CODE_TOTAL_TOKENS_REMINDER', 'off'], ['CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION', 'false'], ['CLAUDE_CODE_ENABLE_AWAY_SUMMARY', '0'], ['CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', '1h'], ['CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES', '1'], ['CLAUDE_CODE_MODEL_CAPABILITIES', '-mid_conv_system'], ['CLAUDE_CODE_PROMPT_CACHE_TTL', '5m'], ['SLASH_COMMAND_TOOL_CHAR_BUDGET', '12000']]) assert.deepEqual(await mod.setSwitch(f.$, name, v), {});
+  assert.equal(f.sets.length, 9, 'the allowed ones do (not vacuous)');
 });
 
 test('session.start under every preset x interactive/headless x 5 main models: the identical event, only allowlisted names with allowed values, nothing with the levers off', async () => {

@@ -451,7 +451,7 @@ export function onSessionStart(input, ctx) {
       block = reattachFor(input, ctx, cfg);
     } catch (e) {
       block = null;
-      log(ctx, input, 'error', 'reattach', { message: core.clip(String(e && e.message ? e.message : e), 300) });
+      log(ctx, input, 'error', 'reattach', { message: core.clip(core.scrubPaths(String(e && e.message ? e.message : e)), 300) });
     }
     if (block) {
       const prev = out && out.hookSpecificOutput && typeof out.hookSpecificOutput.additionalContext === 'string' ? out.hookSpecificOutput.additionalContext : null;
@@ -510,7 +510,7 @@ export function onModCheck(input, ctx) {
       log(ctx, input, 'lifecycle', 'mod-alive', {
         source,
         polls: i,
-        file: f,
+        file: typeof f === 'string' ? core.baseName(f) : null,
         pidMatched: !!pid,
         procStartMatched: procStart !== null && hb.procStart !== null && hb.procStart !== undefined ? String(hb.procStart) === procStart : null,
         pluginVersion: hb.pluginVersion || null,
@@ -557,10 +557,7 @@ const COMPACT_FILE = 'compacted.json';
 const str = (v) => (typeof v === 'string' && v !== '' ? v : null);
 const effortLevel = (v) => (typeof v === 'string' && policy.EFFORTS.includes(v) ? v : null);
 
-function teamsOn(env) {
-  const t = env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS;
-  return typeof t === 'string' ? /^(1|true)$/i.test(t.trim()) : undefined;
-}
+const teamsOfEnv = (env) => core.teamsOn(env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS);
 
 // The main session's kind from the entry point Claude Code names in the environment of its hooks:
 // `sdk-cli` (`claude -p`), `sdk-ts`, `sdk-py` run headless; `cli` and the IDE extension are interactive.
@@ -607,7 +604,7 @@ function recordFacts(rec, input, repeat) {
 // as in 0.2.1. `kindAssumed` says so (a kind switched off in the config then holds it back).
 // Returns { facts, record, modelSource, effortSource, ambiguous, kindAssumed }.
 function agentFacts(ctx, input, cfg, repeat) {
-  const teams = teamsOn(ctx.io.env);
+  const teams = teamsOfEnv(ctx.io.env);
   const hookEffort = effortLevel(input.effort && input.effort.level);
   const own = ownRecord(ctx, input);
   const recs = own ? [own] : pendingRecords(ctx, input);
@@ -745,7 +742,7 @@ function mainFacts(ctx, input, cfg) {
   const m = mainModelOf(ctx, input, cfg && cfg.models);
   const ef = mainEffortOf(ctx, input, m.model);
   return {
-    facts: { model: m.model, oneM: m.oneM, kind: mainKindOf(ctx.io.env), kindGroup: 'main', effort: ef.effort, agentType: str(input.agent_type), teams: teamsOn(ctx.io.env) },
+    facts: { model: m.model, oneM: m.oneM, kind: mainKindOf(ctx.io.env), kindGroup: 'main', effort: ef.effort, agentType: str(input.agent_type), teams: teamsOfEnv(ctx.io.env) },
     record: null,
     modelSource: m.source,
     effortSource: ef.source,
@@ -834,7 +831,7 @@ function ruleText(ctx, input, cfg, res, fixed) {
       return custom(text, 'textFile', i.textFile);
     } catch (e) {
       const b = builtinText(ctx, input, cfg, res, fixed);
-      log(ctx, input, 'error', 'inject-text-file', { file: i.textFile, message: core.clip(String(e && e.message ? e.message : e), 300), fallback: b.source });
+      log(ctx, input, 'error', 'inject-text-file', { file: core.baseName(i.textFile), message: core.clip(core.scrubPaths(String(e && e.message ? e.message : e)), 300), fallback: b.source });
       return b;
     }
   }
@@ -854,7 +851,7 @@ function injectedFields(t, x) {
     channel: x.channel,
     part: x.part,
     source: t.source,
-    file: t.file,
+    file: typeof t.file === 'string' ? core.baseName(t.file) : t.file,
     level: t.level,
     pack: t.pack,
     textSha256: io.sha256(t.text),
@@ -901,7 +898,7 @@ function output(channel, text) {
 // agent or set another level). As for the session switches, nothing is sent then.
 function rulesBlocked(ctx) {
   const readErrors = (ctx.loaded && ctx.loaded.readErrors) || [];
-  if (readErrors.length) return { reason: 'the user config could not be read or parsed', problems: readErrors };
+  if (readErrors.length) return { reason: 'your config could not be read or parsed', problems: readErrors };
   const pol = policies(ctx);
   if (pol.errors.length) return { reason: 'a policy layer could not be read or has errors', problems: pol.errors };
   return null;
@@ -971,7 +968,7 @@ function sendRules(input, ctx, cfg, channel) {
   try {
     t = ruleText(ctx, input, cfg, res, fixed);
   } catch (e) {
-    log(ctx, input, 'error', 'rules-text', { channel, message: core.clip(String(e && e.message ? e.message : e), 300), problems: rulePieces(ctx).errors.slice(0, 5) });
+    log(ctx, input, 'error', 'rules-text', { channel, message: core.clip(core.scrubPaths(String(e && e.message ? e.message : e)), 300), problems: rulePieces(ctx).errors.slice(0, 5) });
     return PASS;
   }
   // A text file that is missing or malformed is an install problem even when this cell did not need it.
@@ -1065,7 +1062,7 @@ function repeatStart(input, ctx, cfg, x) {
   try {
     add = rules.composeAddOn({ pieces: rulePieces(ctx).pieces, longAgentLines: rules.rulesKnobs(x.res.knobs).longAgentLines, sentLongAgent: sent });
   } catch (e) {
-    log(ctx, input, 'error', 'rules-text', { channel: x.channel, message: core.clip(String(e && e.message ? e.message : e), 300) });
+    log(ctx, input, 'error', 'rules-text', { channel: x.channel, message: core.clip(core.scrubPaths(String(e && e.message ? e.message : e)), 300) });
     return PASS;
   }
   if (!add) return skip();
@@ -1467,7 +1464,7 @@ function shapeCell(ctx, input, cfg, { withCtx = false } = {}) {
   if (blocked) return { blocked };
   let who = input.agent_id ? agentFacts(ctx, input, cfg, false) : mainFacts(ctx, input, cfg);
   // Records that disagree on a pack say nothing the shaping knobs need: the agent as a one-shot of its type.
-  if (who.ambiguous) who = { facts: { typeOrName: str(input.agent_type), kind: 'subagent-oneshot', teams: teamsOn(ctx.io.env) }, kindAssumed: true };
+  if (who.ambiguous) who = { facts: { typeOrName: str(input.agent_type), kind: 'subagent-oneshot', teams: teamsOfEnv(ctx.io.env) }, kindAssumed: true };
   if (withCtx && input.agent_id) {
     const tokens = agentContextOf(ctx, input);
     if (tokens !== null) who = { ...who, facts: { ...who.facts, ctxTokens: tokens } };
@@ -1880,7 +1877,7 @@ export function runHook(name, input, ctx) {
     return out && typeof out === 'object' ? out : PASS;
   } catch (e) {
     try {
-      io.appendEvent(ctx.dataDir, core.makeEvent(input, 'error', name, { message: core.clip(String(e && e.stack ? e.stack : e), 600) }), ctx.io);
+      io.appendEvent(ctx.dataDir, core.makeEvent(input, 'error', name, { message: core.clip(e && typeof e === 'object' && typeof e.message === 'string' ? `${typeof e.name === 'string' && e.name ? e.name : 'Error'}: ${core.scrubPaths(e.message)}` : core.scrubPaths(String(e)), 600) }), ctx.io);
     } catch (e2) {
       // logging failed too; still pass through
     }

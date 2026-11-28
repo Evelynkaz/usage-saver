@@ -512,8 +512,12 @@ test('F6: the idle-compaction reads come after the heartbeat is written, in one 
   const get = s.f.$.env.get;
   s.f.$.env = { ...s.f.$.env, get: (n) => (n === 'CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS' ? new Promise(() => {}) : get(n)) };
   await start(s);
+  // The reads hang, so the one bounded call ends on its time limit: a real timer (the fake clock scales 1 s to 5 ms), and session.start's
+  // own bound can return first on a loaded machine. Wait for the bounded call to settle (a deadline of 2 s, no fixed sleep), then assert.
+  const applied = () => modLines(s.st, s.f.written).some((x) => x.component === 'lifecycle' && x.action === 'applied');
+  for (let i = 0; i < 400 && !(s.st.ic && applied()); i++) await new Promise((r) => setTimeout(r, 5));
   assert.ok(at && at.length >= 1, `heartbeat written before the reads: ${JSON.stringify(at)}`);
-  assert.ok(modLines(s.st, s.f.written).some((x) => x.component === 'lifecycle' && x.action === 'applied'));
+  assert.ok(applied());
   assert.deepEqual(s.st.ic, { known: 'unknown', minTokens: ka.IC_MIN_TOKENS_DEFAULT });
 });
 
@@ -585,4 +589,100 @@ test('texts: nothing calls the ping tool-less; the code says what is true', () =
   assert.match(k, /refuses every tool call of such a fork/);
   assert.match(fs.readFileSync(path.join(ROOT, 'hooks', 'hooks.json'), 'utf8'), /one fork \(its tool calls refused\)/);
   assert.match(fs.readFileSync(path.join(ROOT, 'lib', 'compat.mjs'), 'utf8'), /one fork \(its tool calls refused\)/);
+});
+
+// ---------------------------------------------------------------- 5. the record of idle compactions seen (read by the doctor)
+
+const IC_FILE = '/data/keepalive/ic-2.1.330.json';
+const icFiles = (s) => Object.keys(s.f.written).filter((k) => /keepalive\/ic-/.test(k));
+
+test('ic record: one compaction seen during an idle writes { v: 1, fired, lastAt } for the engine version (a count and a time only); the next adds one', async () => {
+  const s = await armedAt({ files: { [IC_FILE]: JSON.stringify({ v: 1, fired: 4, lastAt: 7 }) } });
+  now = T0 + 54 * M + 300;
+  await compact(s, { trigger: 'auto' });
+  await settle();
+  const rec = JSON.parse(s.f.written[IC_FILE]);
+  assert.deepEqual(Object.keys(rec).sort(), ['fired', 'lastAt', 'v']);
+  assert.deepEqual([rec.v, rec.fired, rec.lastAt], [1, 5, now]);
+  // a first record where there was none
+  const t = await armedAt();
+  now = T0 + 54 * M + 300;
+  await compact(t, { trigger: 'auto' });
+  await settle();
+  assert.deepEqual(JSON.parse(t.f.written[IC_FILE]), { v: 1, fired: 1, lastAt: now });
+  // a damaged record starts counting again
+  const d = await armedAt({ files: { [IC_FILE]: '{{{' } });
+  now = T0 + 54 * M + 300;
+  await compact(d, { trigger: 'auto' });
+  await settle();
+  assert.equal(JSON.parse(d.f.written[IC_FILE]).fired, 1);
+});
+
+test('ic record: nothing is written for a manual compaction, an agent\'s, one with a turn open or one with no idle; the same idle is counted once', async () => {
+  const s = await armedAt();
+  now = T0 + 54 * M + 300;
+  await compact(s, { trigger: 'manual' });
+  await compact(s, { trigger: 'auto', agentId: 'a1' });
+  await settle();
+  assert.ok(!(IC_FILE in s.f.written), 'manual and agent compactions are not idle compactions');
+  await compact(s, { trigger: 'auto' });
+  await compact(s, { trigger: 'auto' });
+  await settle();
+  assert.equal(JSON.parse(s.f.written[IC_FILE]).fired, 1, 'the idle already saw a compaction: a second event of it does not count');
+  const t = setup();
+  await start(t);
+  await compact(t, { trigger: 'auto' });
+  await settle();
+  assert.ok(!(IC_FILE in t.f.written), 'no idle period');
+  assert.equal(icFiles(t).length, 0);
+});
+
+test('ic record: a compaction the plugin\'s own handler skipped (it waits one round after a tool round) is not counted; the one that goes through afterwards is', async () => {
+  const toolRound = (n = 30) => {
+    const msgs = [{ role: 'user', text: 'the task', toolUses: [], handle: 'h0' }];
+    for (let i = 0; i < n; i++) {
+      msgs.push({ role: 'assistant', text: '', toolUses: [{ tool_use_id: `toolu_m${i}`, tool: 'Bash', input: { command: `make ${i}` } }], handle: `a${i}` });
+      msgs.push({ role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: `toolu_m${i}`, isError: false, text: `result ${i}\n${'x'.repeat(30000)}` }], handle: `u${i}` });
+    }
+    return Object.freeze(msgs.map((m) => Object.freeze(m)));
+  };
+  const s = await armedAt({ files: { '/data/config.json': JSON.stringify({ version: 2, window: { tokens: 333000 } }) } });
+  now = T0 + 54 * M + 300;
+  const skipped = await s.hooks['session.compact'](s.f.$, Object.freeze({ trigger: 'auto', messages: toolRound() }), async () => ({ messages: [] }));
+  await settle();
+  assert.equal(typeof skipped.skip, 'string', 'the handler waited one round: a skip');
+  assert.ok(!(IC_FILE in s.f.written), 'a skipped compaction is not counted');
+  const ok = await s.hooks['session.compact'](s.f.$, Object.freeze({ trigger: 'auto', messages: toolRound(31) }), async () => ({ messages: [] }));
+  await settle();
+  assert.equal(typeof ok.skip, 'undefined');
+  assert.equal(JSON.parse(s.f.written[IC_FILE]).fired, 1, 'the compaction that went through counts once');
+});
+
+test('ic record: a failed, a hanging or an unreadable record changes nothing the keep-alive decides (the compaction result, the ic-seen event and the stop are as without it)', async () => {
+  const run = async (mode) => {
+    const s = setup();
+    const w = s.f.$.fs.write;
+    const r = s.f.$.fs.read;
+    s.f.$.fs = { ...s.f.$.fs, write: async (p, t) => (/keepalive\/ic-/.test(p) ? (mode === 'write-throws' ? Promise.reject(new Error('disk full')) : mode === 'write-hangs' ? new Promise(() => {}) : w(p, t)) : w(p, t)), read: async (p, o) => (/keepalive\/ic-/.test(p) && mode === 'read-throws' ? Promise.reject(new Error('gone')) : r(p, o)) };
+    await start(s);
+    await turn(s, { ctx: BIG });
+    now = T0 + 54 * M + 300;
+    const out = await compact(s, { trigger: 'auto' });
+    await settle();
+    const ev = kaEvents(s);
+    return { out, seen: ev.filter((x) => x.action === 'ic-seen').length, stop: ev.some((x) => x.action === 'stop' && x.reason === 'idle-compaction'), live: live(s).length, rec: s.f.written[IC_FILE] };
+  };
+  const base = await run('ok');
+  assert.equal(JSON.parse(base.rec).fired, 1);
+  for (const mode of ['write-throws', 'write-hangs', 'read-throws']) {
+    const x = await run(mode);
+    assert.deepEqual(x.out, base.out, mode);
+    assert.deepEqual([x.seen, x.stop, x.live], [base.seen, base.stop, base.live], mode);
+  }
+});
+
+test('ic record: the net guard and the doctor\'s net text do not read the record as a session summary (keepalive folder listing skips ic-*)', () => {
+  const text = fs.readFileSync(path.join(ROOT, 'hooks', 'mod.mjs'), 'utf8');
+  assert.match(text, /!\/\^ic-\/\.test\(f\.name\)/);
+  assert.match(fs.readFileSync(path.join(ROOT, 'scripts', 'doctor.mjs'), 'utf8'), /!x\.startsWith\('ic-'\)/);
 });

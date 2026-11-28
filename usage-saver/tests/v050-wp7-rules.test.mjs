@@ -356,7 +356,7 @@ test('profile show: the rules line names the code lines of the base cell; a user
     const res = policy.resolveCell({ cell: policy.makeCell({}, r.config), cfg: r.config, defaults: r.defaults, explicit: r.explicit, shipped: SHIPPED, overlay: null });
     return profile.componentLines(r.config, res.knobs).join('\n');
   };
-  assert.match(lines(undefined), /C1 rules:[^\n]*code lines: min \(3 lines, 485 chars\) in the base cell/);
+  assert.match(lines(undefined), /rules:[^\n]*code lines: min \(3 lines, 485 chars\) in the base cell/);
   assert.match(lines(JSON.stringify({ version: 2, rules: { code: 'off' } })), /code lines: off/);
   assert.match(lines(JSON.stringify({ version: 2, rules: { text: 'x' } })), /code lines: no effect \(your own text replaces the block\)/);
   assert.match(lines(JSON.stringify({ version: 2, rules: { textFile: '/tmp/x.txt' } })), /code lines: no effect \(your own text replaces the block\)/);

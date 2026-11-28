@@ -100,6 +100,12 @@ export const KNOBS = {
   'compaction.cutAfterReply': { type: 'bool', scope: 'agent', evaluated: 'each automatic compaction', step: '0.4.0' },
   // 0.4.0 item 8 (probed): a native automatic compaction right after a tool round is skipped once when there is room.
   'compaction.skipAfterToolRound': { type: 'bool', scope: 'agent', evaluated: 'each automatic compaction', step: '0.4.0' },
+  // 0.5.0 STRONG step guard: with a price step known for the session model, the window the plugin asks for is the step plus 25000
+  // (lib/lifecycle.mjs stepGuardWindow); the user's own window still wins
+  'window.stepGuard': { type: 'enum', values: ['off', 'on'], scope: 'session (main)', evaluated: 'session.start', step: '0.5.0' },
+  // 0.5.0 a cap on the size of the skill listing in the first prompt (`SLASH_COMMAND_TOOL_CHAR_BUDGET`, the second named exception of
+  // the hard rule): null = off (every shipped profile); skills past the cap are listed by name only or left out, as Claude Code does
+  'prefix.skillChars': { type: 'int', min: 8000, max: 200000, nullOff: true, scope: 'session (main)', evaluated: 'session.start', step: '0.5.0' },
   'prefix.toolDiet': { type: 'enum', values: ['off', 'defer', 'keep-list'], scope: 'agent', evaluated: "before the agent's first request", step: 'B6' },
   'prefix.skillListing': { type: 'enum', values: ['keep', 'names-only', 'drop'], scope: 'agent', evaluated: "before the agent's first request", step: 'B6' },
   // 0.4.1 item 1: claude.ai connector servers an agent does not keep leave its tools, its deferred listing and its
@@ -119,6 +125,10 @@ export const KNOBS = {
   'background.awayRecap': { type: 'enum', values: ['keep', 'off'], scope: 'session', evaluated: 'session.start', step: 'B4' },
   'background.countdown': { type: 'enum', values: ['keep', 'off'], scope: 'session', evaluated: 'session.start', step: 'B4' },
   'ttl.session': { type: 'enum', values: ['keep', '1h', '5m'], scope: 'session', evaluated: 'session.start', step: 'B4' },
+  // 0.5.0: the cache lifetime of the MAIN conversation (and, with it, the helpers'). Off everywhere by default: a 5-minute
+  // cache is cheaper to write but is paid again whenever a run starts or pauses more than 5 minutes after the last request.
+  // `auto` takes 5m only for a headless run that continues a batch of recent runs of the same folder and model.
+  'ttl.main': { type: 'enum', values: ['keep', '5m', '1h', 'auto'], scope: 'session', evaluated: "session.start (auto: from this data folder's records of earlier headless runs)", step: '0.5.0' },
   // 0.4.0 item 1: no agent progress-summary requests (CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES=1).
   'background.progressSummaries': { type: 'enum', values: ['keep', 'off'], scope: 'session', evaluated: 'session.start', step: '0.4.0' },
   // 0.4.0 item 2: the request carries no mid-conversation system rows (CLAUDE_CODE_MODEL_CAPABILITIES=-mid_conv_system,
@@ -186,6 +196,7 @@ export const SAFE_CONSTRAINTS = Object.freeze([
   { knob: 'rotate.noteAtContext', value: null },
   { knob: 'spawn.noteAtFileTokens', value: null },
   { knob: 'ttl.session', value: 'keep' },
+  { knob: 'ttl.main', value: 'keep' },
   // 0.4.0: the switch that drops the advisor tool, the tool-call rewrites, the re-attach, the compaction timing and the
   // warm-agent advice are class B (they change what the model sees or what a call does).
   { knob: 'cache.midConvSystem', value: 'keep' },
@@ -195,6 +206,10 @@ export const SAFE_CONSTRAINTS = Object.freeze([
   { knob: 'compaction.cutAfterReply', value: false },
   { knob: 'compaction.skipAfterToolRound', value: false },
   { knob: 'resume.warmAdviceMinContext', value: null },
+  // 0.5.0: the step guard moves the compaction window (earlier compaction), so it is class B too
+  { knob: 'window.stepGuard', value: 'off' },
+  // 0.5.0: the skill listing cap changes what the model is told about skills (class B)
+  { knob: 'prefix.skillChars', value: null },
 ]);
 
 // Conditions a rule may use (PLAN T3; `teams` for rule 5, `pack` for a pack's targeting, `model` for one id,
@@ -1123,7 +1138,8 @@ export function formatCell(res, { steps = {} } = {}) {
   for (const p of KNOB_PATHS) {
     const k = res.knobs[p];
     const step = KNOBS[p].step;
-    const live = steps[step] ? 'acting' : /^B\d/.test(step) ? `acts from ${step}` : step;
+    // one meaning: the knob acts, or it has no effect in this version (a version number or a build code never reaches the reader as a status)
+    const live = step === 'not built (D9)' ? 'no effect in this version' : steps[step] || /^\d/.test(step) ? 'acting' : /^B\d/.test(step) ? `acts from ${step}` : step;
     L.push(`  ${p.padEnd(w)}  ${formatValue(k.value).padEnd(vw)}  ${k.source.padEnd(28)}  ${KNOBS[p].scope}; ${live}`);
   }
   for (const e of res.errors) L.push(`problem: ${e}`);

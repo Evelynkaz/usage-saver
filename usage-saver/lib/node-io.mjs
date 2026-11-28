@@ -356,7 +356,7 @@ export function writeVerified(file, text, io = NODE_IO) {
   io.writeText(file, text, 'wx');
   const want = Buffer.byteLength(text, 'utf8');
   const got = io.stat(file).size;
-  if (got !== want) throw new Error(`spill file ${file} has ${got} bytes, expected ${want}`);
+  if (got !== want) throw new Error(`spill file '${file}' has ${got} bytes, expected ${want}`);
   return file;
 }
 

@@ -164,9 +164,9 @@ test('priceStepFigure: the extra cost of the requests above the step (long price
 
 test('priceStepText: the model, the step in k, the factor, an estimate in dollars, the way out; no path, one line', () => {
   const t = H.priceStepText({ modelId:'claude-haiku-5-5', step: { lo: 100000, factor: 5 }, figureUsd: 0.6 });
-  assert.equal(t, "usage-saver: this session's requests are above claude-haiku-5-5's price step (100k prompt tokens): they cost 5x, about $0.60 more than below it so far (an estimate). /compact usually brings the context under it.");
+  assert.equal(t, "About $0.60 extra so far (an estimate): /compact usually brings prompts under the 100k-token price step of claude-haiku-5-5, where input costs 5x.");
   assert.equal(H.priceStepText({ modelId:'claude-x-1', step: { lo: 150000, factor: 2.5 }, figureUsd: 12.345 }).includes('2.5x'), true);
-  assert.match(H.priceStepText({ modelId:'claude-x-1', step: { lo: 150000, factor: 2.5 }, figureUsd: 12.345 }), /about \$12\.35 more/);
+  assert.match(H.priceStepText({ modelId:'claude-x-1', step: { lo: 150000, factor: 2.5 }, figureUsd: 12.345 }), /^About \$12\.35 extra/);
   assert.equal(H.priceStepText({ modelId:'claude-x-1', step: { lo: 100000, factor: 5 }, figureUsd: NaN }), null);
   assert.equal(H.priceStepText({ modelId:'claude-x-1', step: { lo: 100000, factor: 5 }, figureUsd: 0 }), null, 'no $0 line');
   assert.equal(H.priceStepText({ modelId:'claude-x-1', step: null, figureUsd: 1 }), null);
@@ -302,7 +302,7 @@ test('a shown hint adds no request and no text anywhere else: every hook answer,
   assert.deepEqual(on.s.f.spawns, []);
   assert.deepEqual(on.s.f.appended, off.s.f.appended);
   assert.equal(JSON.stringify(on.out).includes('price step'), false);
-  assert.equal(JSON.stringify(on.out).includes('usage-saver: this session'), false);
+  assert.equal(JSON.stringify(on.out).includes('extra so far'), false);
   // the written files: only the hint's own state file and its events differ
   const keys = (s) => Object.keys(s.f.written).filter((k) => !/events-mod-|state\/|telemetry\//.test(k)).sort();
   assert.deepEqual(keys(on.s), [...keys(off.s), STATE_FILE].sort());

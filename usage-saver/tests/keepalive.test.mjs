@@ -635,6 +635,8 @@ test('chaos: the timer firing with each $ method failing in each mode never thro
 // ---------------------------------------------------------------- the mod: the cold-time cut
 
 const STRONG = JSON.stringify({ version: 2, profile: 'strong', keepalive: { maxPingsPerSession: 0 } });
+// the cold-cut tests whose subject is not the step guard: STRONG with the guard off (their window is the profile's own)
+const STRONG_NG = JSON.stringify({ version: 2, profile: 'strong', keepalive: { maxPingsPerSession: 0 }, window: { stepGuard: 'off' } });
 // A main history of large Read results (B7's allowlist), its API form and transcript written (apiFor).
 function history(n = 12, chars = 30000) {
   const msgs = [{ role: 'user', text: 'the task', toolUses: [], handle: 'h0' }];
@@ -658,7 +660,7 @@ const windowSets = (s) => s.f.sets.filter(([n]) => n === 'CLAUDE_CODE_AUTO_COMPA
 const coldEvents = (s) => modLines(s.st, s.f.written).filter((x) => x.component === 'compaction' && /^cold-/.test(x.action));
 
 test('cold cut (STRONG, interactive main): a prompt after the cache lapsed lowers the window to 100k for one check; the compaction is answered with B7 stubs; the plugin\'s window is back before the answer returns; the next request verifies it', async () => {
-  const s = setup({ files: { '/data/config.json': STRONG } });
+  const s = setup({ files: { '/data/config.json': STRONG_NG } });
   await start(s);
   const own = windowSets(s)[0];
   assert.equal(own, '333000', 'the plugin set the session window (Haiku: r10)');
@@ -1113,7 +1115,7 @@ test('0.5.0 WP3 F1(a): STANDARD with a user rule `compaction.onCold: results` an
 test('0.5.0 WP5 round 7 (your values win): DISABLE_COMPACT set after the plugin set its window is the user\'s choice: the cold cut arms nothing (floor-not-own) and lowers no window; `0` does not count', async () => {
   const run = async (value) => {
     const env = { ...ENV };
-    const s = setup({ env, files: { '/data/config.json': STRONG } });
+    const s = setup({ env, files: { '/data/config.json': STRONG_NG } });
     await start(s);
     const own = windowSets(s)[0];
     assert.equal(own, '333000');

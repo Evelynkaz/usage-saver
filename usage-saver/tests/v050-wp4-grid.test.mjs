@@ -104,7 +104,7 @@ test('REG T9 the exclusion set kept here names knobs of the policy table (or a p
 // three WP3 thresholds (their exact transitions are checked by `pack-compare --compare`), plus the rules text hash.
 const THRESHOLDS = new Set(ALLOWED_TRANSITIONS.flatMap((t) => t.knobs));
 const digest = (knobs, text) =>
-  sha256(JSON.stringify([Object.keys(knobs).filter((p) => !excluded(p) && !THRESHOLDS.has(p) && p !== 'rules.code').sort().map((p) => [p, knobs[p][0], knobs[p][1]]), text]));
+  sha256(JSON.stringify([Object.keys(knobs).filter((p) => !excluded(p) && !THRESHOLDS.has(p) && p !== 'rules.code' && p !== 'ttl.main' && p !== 'window.stepGuard' && p !== 'prefix.skillChars').sort().map((p) => [p, knobs[p][0], knobs[p][1]]), text]));
 
 for (const profile of PROFILES) {
   test(`FF T9/T10 ${profile}: with the pack on, every 0.4.6 cell has the same activity, knob values, sources and rules text hash (outside the exclusion set)`, () => {

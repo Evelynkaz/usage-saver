@@ -179,7 +179,8 @@ test('F7 + F8 + F9: no deferral when ENABLE_TOOL_SEARCH is false or 0; prefix.ke
   assert.equal(placed.Workflow, 'same');
   assert.equal(placed.SendFeedback, 'deferred', 'the rest still deferred');
   const w = stats.watchedUses([{ session: 's1', uses: [{ tool: 'AskUserQuestion' }, { tool: 'Read' }] }, { session: 's1', uses: [{ tool: 'Artifact' }, { tool: 'Artifact' }] }, { session: 's2', uses: [] }]);
-  assert.deepEqual(w, { total: { AskUserQuestion: 1, Artifact: 2 }, sessions: 2, deferredByPlugin: ['Artifact'] });
+  // (round X3, P8: the deferred list comes from the sessions' own prefix/diet events, so none without events)
+  assert.deepEqual(w, { total: { AskUserQuestion: 1, Artifact: 2 }, sessions: 2, deferredByPlugin: [] });
 });
 
 test('F10: a wrapper option that takes a value takes it (sudo -u, timeout -s/-k, nice -n, env -u, xargs -I); value-less flags do not; git log -L is a patch view', () => {

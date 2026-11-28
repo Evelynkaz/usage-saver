@@ -52,14 +52,14 @@
       }
     }
   },
-  "window": {"tokens": null},
+  "window": {"tokens": null, "stepGuard": "off"},
   "compaction": {"instructions": false, "onAuto": "native", "onCold": "off", "keepRecentRequests": 10, "minFreedShare": 0.35, "extraStubTools": [], "stubModelsExtra": [], "reattach": false, "cutAfterReply": false, "skipAfterToolRound": false},
   "keepalive": {"enabled": false, "maxPings": 2, "minContext": 200000, "stopAtUsagePercent": 90, "maxPingsPerSession": 12, "maxPingsPerDay": 24, "maxPingShare": 0.1, "allow5m": false, "netGuard": true, "usageFreshMinutes": 15, "usageStaleMarginPct": 20},
   "hints": {"enabled": true, "minUsd": 0.5, "minShare": 0.05, "ignoreLimit": 3, "sleepDays": 30, "off": []},
   "background": {"suggestions": "keep", "awayRecap": "keep", "countdown": "keep", "progressSummaries": "keep"},
   "cache": {"midConvSystem": "keep"},
   "foreground": {"fanOut": false, "agentBash": false},
-  "prefix": {"toolDiet": "off", "skillListing": "keep", "agentConnectors": "keep", "keepTools": []},
+  "prefix": {"toolDiet": "off", "skillChars": null, "skillListing": "keep", "agentConnectors": "keep", "keepTools": []},
   "shape": {
     "noise": false,
     "bash": {
@@ -97,7 +97,7 @@
       "dirs": ["src"]
     }
   },
-  "ttl": {"session": "keep", "perAgent": "off"},
+  "ttl": {"session": "keep", "main": "keep", "perAgent": "off"},
   "resume": {"adviceMinContext": null, "warmAdviceMinContext": null, "refuseOnce": false, "refuseMinContext": 200000, "refuseExemptPrefixes": ["SAFETY-STOP", "OPERATOR NOTE", "BRIEF CHANGE", "SHUTDOWN"]},
   "rotate": {"adviceAtContext": null, "adviceAtRequests": null, "noteAtContext": null},
   "spawn": {"noteAtFileTokens": null},

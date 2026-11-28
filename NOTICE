@@ -2,8 +2,8 @@ usage-saver
 Copyright (c) 2026 Evelynkaz. Licensed under the MIT License (see LICENSE).
 
 All code in this plugin was written for it. No code was copied from ponytail, caveman or any
-ponytail fork. The C1 rule block (lib/core.mjs, buildRuleBlock) adapts ideas and short rule
-wording from the projects below, rewritten for this plugin's rule text.
+ponytail fork. The rule block (lib/core.mjs, buildRuleBlock) adapts ideas and short rule
+wording from the projects below, rewritten for this plugin.
 
 ----------------------------------------------------------------------------------------------
 ponytail (https://github.com/DietrichGebert/ponytail), v5.3.3, read at commits 96608e0 and ebd8654

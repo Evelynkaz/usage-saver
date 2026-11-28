@@ -42,6 +42,7 @@ import {
   frontmatterModel,
   frontmatterWindow,
   frontmatterHasWindowKey,
+  frontmatterCacheTtl,
   normPath,
   joinPath,
   isAbsolutePath,
@@ -68,6 +69,10 @@ import {
   managedSettingsPaths,
   LEGACY_DATA_PREFIX,
   DATA_PREFIX,
+  teamsOn,
+  reduceModelId,
+  scrubPaths,
+  baseName,
 } from '../lib/core.mjs';
 import { READ as READ_SHAPE, readPlan, readKind, headCall, wholeFileRead } from '../lib/shape.mjs';
 import { deferable, removable, placementFor, mentionedTools, frontmatterListsTools, frontmatterBackground, decideAgent, offerRemoves, frontRemovable, keepByConfig, parseDecision, decisionRecord, skillNamesOnly, listingKeepsNames, dietFields, FULL_POOL_TYPES, SHARED_PREFIX_TOKENS, connectorOf, connectorNorm, connectorKeeps, connectorMentions, decideConnectors, connectorDrops, serverDropped, stripConnectorSections, sectionsIntact, listedDropped, frontmatterToolNames, MCP_INSTRUCTIONS_HEAD, MAX_CONNECTOR_SERVERS, MENTION_SCAN_CHARS } from '../lib/diet.mjs';
@@ -82,6 +87,8 @@ import {
   allowedSwitchValue,
   desiredSwitches,
   decideSwitches,
+  ttlPair,
+  withTtlPair,
   configProblem,
   policyProblems,
   heartbeatPath,
@@ -96,12 +103,14 @@ import {
   tagInherited,
   procStartOf,
   windowChoice,
+  stepGuardWindow,
   teammateWindowCell,
   teammate5mAlarm,
   relatedIsChoice,
   KA_FORKS_FILE,
   coldMarkerPath,
   parseColdMarker,
+  SLASH_WINDOW_SOURCE,
 } from '../lib/lifecycle.mjs';
 import {
   LIMITS as TEL,
@@ -129,6 +138,7 @@ import {
 import * as compat from '../lib/compat.mjs';
 import * as mc from '../lib/modelcard.mjs';
 import * as hints from '../lib/hints.mjs';
+import * as batch from '../lib/batch.mjs';
 
 // 0.4.1 item 7: the version this mod was built as (equal to .claude-plugin/plugin.json: a test checks it). The heartbeat
 // carries it, so the doctor can tell a session that still runs an older mod after an install.
@@ -148,6 +158,8 @@ const SESSION_MS = 3000;
 // The heartbeat scan after the session-start sets (it only labels a log line): its own bound, inside SESSION_MS.
 const HEARTBEATS_MS = 1000;
 const WINDOW_SWITCH = 'CLAUDE_CODE_AUTO_COMPACT_WINDOW';
+const MAIN_TTL_SWITCH = 'CLAUDE_CODE_PROMPT_CACHE_TTL';
+const HELPER_TTL_SWITCH = 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL';
 const TIMED_OUT = Symbol('timed-out');
 let lastSessionId = null;
 
@@ -207,6 +219,8 @@ export function createState() {
     envCfgRaw: null,
     envCfgText: null,
     mainKind: null,
+    // 0.5.0 `ttl.main`: this headless session's record for the file of runs (plain data; null: none kept)
+    hl: null,
     sessionPlan: null,
     dataDir: undefined,
     dataDirAt: -Infinity,
@@ -257,6 +271,10 @@ export function createState() {
     cold: createColdState(),
     // 0.5.0 WP7 W5: the hints (status line only; plain data, never `$`; see the hint section below).
     hints: createHintState(),
+    // 0.5.0 WP7 W7: the `cold-return` line's own timer (beside the keep-alive timers, never one of them): plain data, never `$`.
+    coldLine: { timer: null, key: null, compacting: 0, compactedKey: null, gen: 0 },
+    // 0.5.0 WP7 W6: the session whose start prefix listing was read (once per session id; plain data).
+    listing: { sid: null },
     // Pre-release M1: a resumed subagent's add-on lines handed over by its SubagentStart hook (per agent id), and
     // the turn.start of each agent run seen before its SubagentStart (either order: whichever comes second appends).
     addOn: { pending: new Map(), turns: new Map() },
@@ -641,6 +659,37 @@ const cardVersion = (v) => {
   const k = typeof v === 'string' ? compat.versionKey(v) : 'unknown';
   return k === 'unknown' ? null : k;
 };
+
+// 0.5.0 the step guard: does it ask for the model's window this session? The knob is on, agent teams are not on (the process window
+// is shared with teammates whose models may have no step), the model has a step (the learned card's, else the seed table's:
+// lib/hints.mjs stepOf). Never throws.
+function stepGuardAsked(cfg, model, knobs, teams) {
+  try {
+    const on = !!knobs && !!knobs['window.stepGuard'] && knobs['window.stepGuard'].value === 'on';
+    return on && teams !== true && typeof model === 'string' && !!hints.stepOf(cfg, model);
+  } catch (err) {
+    return false;
+  }
+}
+
+// 0.5.0 the step guard's window: `choice` (windowChoice) moved to where the compaction fires 8000 tokens below the model's price
+// step when `stepGuardAsked`; the model's window is the one Claude Code reported in THIS session (`sessionWindow`, the one read
+// at the start), else the card's from an earlier session; no window known at all: `choice` unchanged. Which window may change
+// (never the user's) is decided in lib/lifecycle.mjs stepGuardWindow. Never throws.
+function stepGuardOf(st, cfg, model, knobs, choice, teams, sessionWindow) {
+  try {
+    if (!stepGuardAsked(cfg, model, knobs, teams)) return { ...choice, guarded: false };
+    const step = hints.stepOf(cfg, model);
+    const key = mc.cardKey(model);
+    const card = key && st.cards ? st.cards.get(key) : null;
+    const cardWindow = card && card.window && Number.isFinite(card.window.tokens) ? card.window.tokens : null;
+    const observed = Number.isFinite(sessionWindow) && sessionWindow > 0 ? sessionWindow : cardWindow;
+    const offset = factsFor(st, model).offset;
+    return stepGuardWindow({ choice, on: true, lo: step ? step.lo : null, observed, offset, windowSource: knobs['window.tokens'] ? knobs['window.tokens'].source : undefined, guardSource: knobs['window.stepGuard'].source });
+  } catch (err) {
+    return { ...choice, guarded: false };
+  }
+}
 
 // The start observation (plan.observed) into the card of the session's model.
 // `model` is the session model (under `profile off` the plan has none: the caller reads it).
@@ -1225,7 +1274,7 @@ export async function noteCell($, st, e, result, now) {
   const agent = e.agentId ? st.agents.get(e.agentId) || null : null;
   const u = result && result.usage && typeof result.usage === 'object' ? result.usage : null;
   const tokens = u ? (Number(u.input_tokens) || 0) + (Number(u.cache_read_input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0) : undefined;
-  const teams = typeof st.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS === 'string' ? /^(1|true)$/i.test(st.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS.trim()) : undefined;
+  const teams = teamsOn(st.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS);
   const cell = makeCell(
     {
       model: e.model,
@@ -1250,7 +1299,7 @@ export async function noteCell($, st, e, result, now) {
     active: res.active,
     inactiveReason: res.inactiveReason,
     cell: cellTag(cell),
-    model: cell.model,
+    model: reduceModelId(cell.model),
     names: cell.names,
     packs: cell.packs,
     sources: knobSources(res),
@@ -1269,9 +1318,9 @@ async function definitionModel($, st, type, env) {
   for (const file of [project ? joinPath(project, '.claude', 'agents', `${type}.md`) : null, cfgDir ? joinPath(cfgDir, 'agents', `${type}.md`) : null]) {
     if (!file) continue;
     const text = await readOrNull($, file);
-    if (text !== null) return { read: true, model: frontmatterModel(text), window: frontmatterWindow(text), windowKey: frontmatterHasWindowKey(text) };
+    if (text !== null) return { read: true, model: frontmatterModel(text), window: frontmatterWindow(text), windowKey: frontmatterHasWindowKey(text), cacheTtl: frontmatterCacheTtl(text) };
   }
-  return { read: false, model: null, window: null, windowKey: false };
+  return { read: false, model: null, window: null, windowKey: false, cacheTtl: null };
 }
 
 // 0.5.0 (your values win): the own window of the agent definition the loop was spawned from; read once per agent
@@ -1338,6 +1387,7 @@ export async function recordPending($, st, e, now, spawnId, guard) {
   if (!cfg || cfg.disabled || !st.dataDir) return null;
   const env = await readEnv($);
   const def = await definitionModel($, st, e.subagentType, env);
+  await noteDefinitionTtl($, st, e.subagentType, def);
   const guess = guessSpawnModel({
     envModel: env.CLAUDE_CODE_SUBAGENT_MODEL,
     envForce: env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE,
@@ -1353,8 +1403,27 @@ export async function recordPending($, st, e, now, spawnId, guard) {
   const file = pendingRecordPath(st.dataDir, session, key, spawnId);
   if (guard && guard.expired) return null;
   await $.fs.write(file, JSON.stringify(rec));
-  await writeLog($, st, event(session, null, key, 'agent', 'pre-spawn', { key, spawnId, subagentType: rec.subagentType, name: rec.name, model: rec.model, modelSource: rec.modelSource, isTeammate: rec.isTeammate }));
+  await writeLog($, st, event(session, null, key, 'agent', 'pre-spawn', { key, spawnId, subagentType: rec.subagentType, name: rec.name, model: reduceModelId(rec.model), modelSource: rec.modelSource, isTeammate: rec.isTeammate }));
   return file;
+}
+
+// 0.5.0 X2 F7: the plugin's subagent cache-lifetime variable is in force (set or kept by the plugin, still in the
+// environment as it set it) and the agent's definition has its own `experimental.cacheTtl`: the variable wins, one
+// process variable for all agents. One `not-applied` line per agent type; names the switch and the knob, never a value.
+async function noteDefinitionTtl($, st, type, def) {
+  try {
+    if (!def || typeof def.cacheTtl !== 'string' || typeof type !== 'string') return;
+    const own = st.sessionPlan ? switchesInForce(st.sessionPlan.decisions)[HELPER_TTL_SWITCH] : undefined;
+    if (own === undefined || !st.compact) return;
+    const key = `ttl-def:${type}`;
+    if (st.compact.defNoted.has(key)) return;
+    const env = await readSwitchEnv($);
+    if (typeof env[HELPER_TTL_SWITCH] !== 'string' || env[HELPER_TTL_SWITCH] !== String(own)) return;
+    st.compact.defNoted.add(key);
+    await writeLog($, st, event(await sessionId($), null, type, 'lifecycle', 'not-applied', { name: HELPER_TTL_SWITCH, knob: 'ttl.session', reason: "this plugin's subagent cache lifetime is in force for every agent and beats this agent definition's own experimental cacheTtl; to keep the definition's, turn the cache-lifetime setting off" }));
+  } catch (err) {
+    // a note only
+  }
 }
 
 // 0.4.1 review F5: an agent spawned with an isolation (a worktree, remote) runs in another folder: a relative path it
@@ -1406,7 +1475,7 @@ export async function recordSpawn($, st, e, r, now) {
   await writeLog($, st, event(session, r.agentId, names[0] || null, 'agent', 'spawn', {
     subagentType: rec.subagentType,
     name: rec.name,
-    model: rec.model,
+    model: reduceModelId(rec.model),
     isTeammate: rec.isTeammate,
     teammateId: rec.teammateId,
     resume: rec.resume,
@@ -1417,6 +1486,17 @@ export async function recordSpawn($, st, e, r, now) {
 }
 
 // ---------------------------------------------------------------- session switches
+
+// The main conversation's cache lifetime variable: the one literal read of it (a switch of `ttl.main` and a related name
+// of the helper switch, so both reads come here).
+async function readMainTtl($) {
+  try {
+    const v = await $.env.get('CLAUDE_CODE_PROMPT_CACHE_TTL');
+    return v === undefined || typeof v === 'string' ? v : UNKNOWN;
+  } catch (e) {
+    return UNKNOWN;
+  }
+}
 
 // The switch variables as the environment holds them now: a string, undefined (unset), or UNKNOWN when the
 // read failed or answered something that is not a string. One literal `$.env.get` per variable.
@@ -1435,16 +1515,20 @@ async function readSwitchEnv($) {
     CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: await get(() => $.env.get('CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION')),
     CLAUDE_CODE_ENABLE_AWAY_SUMMARY: await get(() => $.env.get('CLAUDE_CODE_ENABLE_AWAY_SUMMARY')),
     CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: await get(() => $.env.get('CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL')),
+    CLAUDE_CODE_PROMPT_CACHE_TTL: await readMainTtl($),
     CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES: await get(() => $.env.get('CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES')),
     CLAUDE_CODE_MODEL_CAPABILITIES: await get(() => $.env.get('CLAUDE_CODE_MODEL_CAPABILITIES')),
+    SLASH_COMMAND_TOOL_CHAR_BUDGET: await get(() => $.env.get('SLASH_COMMAND_TOOL_CHAR_BUDGET')),
   };
 }
 
 // Sets one switch. The only `$.env.set` calls of the plugin: one literal name per line, each on the
 // allowlist (lib/lifecycle.mjs SWITCHES), each value checked against the switch's closed set first.
+// The one exception: the compaction window may be given `undefined` (unset), when the person types `/autocompact <value>`
+// and the plugin steps back (onCommand).
 // Resolves `{}` (set), `{ deny }` (the engine held it) or `{ refused }` (never sent).
 export async function setSwitch($, name, value) {
-  if (!allowedSwitchValue(name, value)) return { refused: 'not an allowed value for this variable' };
+  if (value === undefined ? name !== 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' : !allowedSwitchValue(name, value)) return { refused: 'not an allowed value for this variable' };
   switch (name) {
     case 'CLAUDE_CODE_AUTO_COMPACT_WINDOW':
       return $.env.set('CLAUDE_CODE_AUTO_COMPACT_WINDOW', value);
@@ -1456,13 +1540,20 @@ export async function setSwitch($, name, value) {
       return $.env.set('CLAUDE_CODE_ENABLE_AWAY_SUMMARY', value);
     case 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL':
       return $.env.set('CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', value);
+    case 'CLAUDE_CODE_PROMPT_CACHE_TTL':
+      return $.env.set('CLAUDE_CODE_PROMPT_CACHE_TTL', value);
     case 'CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES':
       return $.env.set('CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES', value);
-    // The hard rule's one exception (lib/lifecycle.mjs HARD_RULE_EXCEPTION): only the exact value, checked again here
+    // The hard rule's first named exception (lib/lifecycle.mjs HARD_RULE_EXCEPTIONS): only the exact value, checked again here
     // beside allowedSwitchValue, and only when the variable is unset (decideSwitches respects any value already there).
     case 'CLAUDE_CODE_MODEL_CAPABILITIES':
       if (value !== '-mid_conv_system') return { refused: 'not the one value the hard rule allows' };
       return $.env.set('CLAUDE_CODE_MODEL_CAPABILITIES', '-mid_conv_system');
+    // The second named exception (lib/lifecycle.mjs HARD_RULE_EXCEPTIONS): the skill listing's character budget, an integer
+    // 8000..200000 only (checked again here), and only when neither the variable nor `skillListingBudgetFraction` is the user's.
+    case 'SLASH_COMMAND_TOOL_CHAR_BUDGET':
+      if (!/^[1-9]\d{3,5}$/.test(value) || Number(value) < 8000 || Number(value) > 200000) return { refused: 'not an integer from 8000 to 200000' };
+      return $.env.set('SLASH_COMMAND_TOOL_CHAR_BUDGET', value);
     default:
       return { refused: 'not on the allowlist' };
   }
@@ -1489,7 +1580,8 @@ async function readRelatedEnv($) {
     // 0.5.0 (your values win): the user fixing the compaction or the cache lifetime another way (lifecycle RELATED)
     DISABLE_COMPACT: await get(() => $.env.get('DISABLE_COMPACT')),
     CLAUDE_CODE_DISABLE_1M_CONTEXT: await get(() => $.env.get('CLAUDE_CODE_DISABLE_1M_CONTEXT')),
-    CLAUDE_CODE_PROMPT_CACHE_TTL: await get(() => $.env.get('CLAUDE_CODE_PROMPT_CACHE_TTL')),
+    CLAUDE_CODE_PROMPT_CACHE_TTL: await readMainTtl($),
+    DISABLE_PROMPT_CACHING: await get(() => $.env.get('DISABLE_PROMPT_CACHING')),
   };
 }
 
@@ -1565,10 +1657,17 @@ async function windowInForce($) {
     const u = await $.session.usage({ breakdown: 'summary' });
     const b = u && u.context && u.context.breakdown;
     if (!b || typeof b.autocompactSource !== 'string') return null;
-    return { tokens: typeof b.rawMaxTokens === 'number' ? b.rawMaxTokens : null, source: b.autocompactSource };
+    // `modelWindow`: the context window of the model as this reply gives it (the step guard's upper bound); null where absent
+    return { tokens: typeof b.rawMaxTokens === 'number' ? b.rawMaxTokens : null, source: b.autocompactSource, modelWindow: typeof u.context.window === 'number' && Number.isFinite(u.context.window) ? u.context.window : null };
   } catch (e) {
     return null;
   }
+}
+
+// The window in force as the heartbeat and the events carry it: { tokens, source } (not the model's window), or null.
+async function windowSeenOf($) {
+  const w = await windowInForce($);
+  return w ? { tokens: w.tokens, source: w.source } : null;
 }
 
 // 0.5.0 (WP3 D7, shared with WP5): what Claude Code says about its own context at the start, after the switches are
@@ -1618,10 +1717,21 @@ async function listNames($, dir) {
 }
 
 // This process's heartbeat from an earlier load of the mod (same CLAUDE_PID), or null.
-async function readPrior($, st, plan) {
+// A heartbeat of another process start (the same pid, reused) is not this process's: none. Where the start cannot be known on
+// either side, the person's `/autocompact` decision is carried only when this module instance saw the command itself
+// (`slashHere`); else it is dropped from the prior and the window is decided fresh.
+async function readPrior($, st, plan, slashHere) {
   if (!plan.pid || !st.dataDir) return null;
   const hb = parseHeartbeat(await readOrNull($, processHeartbeatPath(st.dataDir, plan.pid)));
-  return hb && String(hb.pid) === String(plan.pid) ? hb : null;
+  if (!hb || String(hb.pid) !== String(plan.pid)) return null;
+  const known = plan.procStart !== null && plan.procStart !== undefined && hb.procStart !== null && hb.procStart !== undefined;
+  if (known) return String(hb.procStart) === String(plan.procStart) ? hb : null;
+  const sw = hb.switches && typeof hb.switches === 'object' && !Array.isArray(hb.switches) ? hb.switches : null;
+  const w = sw ? sw[WINDOW_SWITCH] : null;
+  if (!slashHere && w && typeof w === 'object' && w.source === SLASH_WINDOW_SOURCE) {
+    return { ...hb, switches: Object.fromEntries(Object.entries(sw).filter(([n]) => n !== WINDOW_SWITCH)) };
+  }
+  return hb;
 }
 
 // A skipped load keeps the decisions this process made earlier, so a later reload still knows its own values.
@@ -1638,6 +1748,88 @@ function sessionModelOf(m) {
   if (typeof m !== 'string' || m === '') return { model: null, alias: null, oneM: false };
   const alias = aliasWordOf(m);
   return { model: alias ? null : m, alias, oneM: hasOneM(m) };
+}
+
+// 0.5.0 `ttl.main`: the file of earlier headless runs of this data folder.
+const runsFile = (st) => joinPath(st.dataDir, ...batch.RUNS_FILE.split('/'));
+// The record's id of this session: a salted hash of the session id (the salt of the project hash), never a piece of the
+// id itself; null without a salt or an id. Stats hashes a session's id the same way to join a record to a session.
+const runSid = (st, plan) => (typeof plan.sessionId === 'string' && plan.sessionId !== '' && st.salt ? pathHash(shortId(plan.sessionId), st.salt) : null);
+async function readRuns($, st, ms) {
+  // [] where there is no file yet; null where the read failed or ran out of time (nothing is known then)
+  // (one deadline for the read and for the existence check after a failed read)
+  const deadline = clock() + ms;
+  try {
+    const got = await bounded($, Promise.resolve().then(() => $.fs.read(runsFile(st), { offset: 0, length: batch.MAX_BYTES + 1 })), ms);
+    return got === TIMED_OUT || typeof got !== 'string' ? null : batch.parseRuns(got);
+  } catch (err) {
+    try {
+      const left = deadline - clock();
+      if (left <= 0) return null;
+      return (await bounded($, Promise.resolve().then(() => $.fs.exists(runsFile(st))), left)) === false ? [] : null;
+    } catch (e2) {
+      return null;
+    }
+  }
+}
+
+// At session start. Keeps this session's record for the file of runs (a headless main session, whatever the knob says),
+// and answers what `ttl.main` is for this session: `auto` becomes `5m` or `keep` from the file of earlier runs (one bounded
+// read; skipped when little of the session-start budget is left; an interactive session is never switched by `auto`).
+// Returns { value, auto: { pick, why, chain } | null }. Never throws.
+async function ttlMainStart($, st, plan, value, t0) {
+  const asked = value === 'auto';
+  const out = { value, auto: null };
+  try {
+    if (st.mainKind !== 'main-headless') {
+      if (asked && !plan.reload) out.auto = { pick: 'keep', why: 'interactive', chain: 0 };
+    } else {
+      const project = await projectDir($, st.env || {});
+      const p = project && st.salt ? pathHash(project, st.salt) : null;
+      const m = typeof plan.model === 'string' && /^[A-Za-z0-9._:\[\]-]{1,60}$/.test(plan.model) ? plan.model : null;
+      const sid = runSid(st, plan);
+      const recordable = !!(p && m && sid && st.dataDir);
+      if (recordable && (!st.hl || st.hl.sid !== sid)) st.hl = { ...batch.newRun({ start: clock(), p, m, auto: asked }), sid };
+      if (asked && !plan.reload) {
+        if (!recordable || SESSION_MS - (clock() - t0) < 2000) out.auto = { pick: 'keep', why: recordable ? 'budget' : 'read-failed', chain: 0 };
+        else {
+          const runs = await readRuns($, st, LOG_MS);
+          out.auto = runs === null ? { pick: 'keep', why: 'read-failed', chain: 0 } : batch.autoPick({ runs, p, m, now: clock() });
+        }
+      }
+    }
+  } catch (err) {
+    if (asked) out.auto = { pick: 'keep', why: 'read-failed', chain: 0 };
+  }
+  if (asked) {
+    out.value = out.auto && out.auto.pick === '5m' ? '5m' : 'keep';
+    // what the session actually decided is what the record keeps
+    if (st.hl && st.hl.sid === runSid(st, plan)) st.hl.auto = out.value === '5m';
+  }
+  return out;
+}
+
+// A request of this headless session, after its response: the record's counts and gaps (plain numbers; never throws).
+function ttlMainNote(e, result, startMs) {
+  const hl = st.hl;
+  if (!hl || !result || typeof result !== 'object' || typeof startMs !== 'number') return;
+  const u = result.usage && typeof result.usage === 'object' ? usageOf(result.usage) : null;
+  const ttl = u && u.cw5 + u.cw1 > 0 ? (u.cw1 >= u.cw5 ? '1h' : '5m') : null;
+  batch.noteRequest(hl, { loop: e && e.agentId ? e.agentId : 'main', at: startMs, main: !(e && e.agentId), ttl });
+}
+
+// At session end: this session's entry into the file of runs by read, merge and write (another writer's entries stay).
+// Bounded; a failure changes nothing else.
+async function ttlMainEnd($) {
+  const hl = st.hl;
+  st.hl = null;
+  if (!hl || !st.dataDir || hl.reqs < 1) return;
+  const now = clock();
+  const entry = batch.entryOf(hl, { sid: hl.sid, endAt: now });
+  if (!entry) return;
+  const prev = await readRuns($, st, 250);
+  if (prev === null) return; // what the file holds is not known: it is not overwritten
+  await bounded($, Promise.resolve().then(() => $.fs.write(runsFile(st), batch.serializeRuns(batch.mergeRuns(prev, [entry]), now))), 250);
 }
 
 // Decides and sets the session switches. Returns the plan (also kept in st.sessionPlan, so a caller that
@@ -1662,6 +1854,8 @@ export async function applySession($, st, e, now, guard) {
     firstSetMs: null,
   };
   const t0 = clock();
+  // this module instance's own earlier plan: did it see the person's `/autocompact` (the one thing a heartbeat cannot prove)?
+  const slashHere = !!(st.sessionPlan && Array.isArray(st.sessionPlan.decisions) && st.sessionPlan.decisions.some((d) => d && d.name === WINDOW_SWITCH && d.source === SLASH_WINDOW_SOURCE && (d.action === 'respect' || d.action === 'carried')));
   st.sessionPlan = plan;
   st.mainKind = plan.isInteractive ? 'main-interactive' : 'main-headless';
   const skip = (reason, problems) => {
@@ -1679,7 +1873,7 @@ export async function applySession($, st, e, now, guard) {
   // The engine names the data folder (`$.process.hookEnv()`), so none at all is a failure, logged.
   if (!st.dataDir) return skip('no data folder: config.json cannot be seen', ['no data folder found (environment, $.process.hookEnv(), plugin-root.json): no switch set']);
   plan.profile = cfg.profile;
-  plan.prior = await readPrior($, st, plan);
+  plan.prior = await readPrior($, st, plan, slashHere);
   plan.reload = !!plan.prior && plan.prior.session === plan.sessionId;
   const listed = await listNames($, st.dataDir);
   const cp = configProblem({ listed, fileText: st.cfgText, envRaw: st.envCfgRaw, envText: st.envCfgText });
@@ -1716,8 +1910,7 @@ export async function applySession($, st, e, now, guard) {
   } catch (err) {
     // the cell is built from the seed or unknown
   }
-  const t = st.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS;
-  const teams = typeof t === 'string' ? /^(1|true)$/i.test(t.trim()) : undefined;
+  const teams = teamsOn(st.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS);
   const cell = makeCell({ model: plan.model, oneM: plan.modelOneM, kind: st.mainKind, teams }, cfg);
   plan.cell = cellTag(cell);
   plan.card = cardInfoOf(st, cfg, cell, plan.model);
@@ -1733,16 +1926,35 @@ export async function applySession($, st, e, now, guard) {
     const tr = resolveCell({ cell: teammateCell, cfg, defaults: st.defaults, explicit: st.explicit, shipped: pol.shipped, overlay: pol.overlay });
     if (tr.active) teammateKnobs = tr.knobs;
   }
-  const w = windowChoice({ mainCell: cell, mainKnobs: res.knobs, teams, teammateKnobs });
+  const w0 = windowChoice({ mainCell: cell, mainKnobs: res.knobs, teams, teammateKnobs });
+  // 0.5.0 the STRONG step guard: only the VALUE asked for changes (the user's own window still wins in decideSwitches below). It
+  // needs the model's window as Claude Code reports it in THIS session: the one read made here is reused for the window source below.
+  let wifRead = false;
+  let wif = null;
+  if (stepGuardAsked(cfg, plan.model, res.knobs, teams)) {
+    const got = await bounded($, windowInForce($), LOG_MS);
+    wif = got === TIMED_OUT ? null : got;
+    wifRead = true;
+  }
+  const w = stepGuardOf(st, cfg, plan.model, res.knobs, w0, teams, wif ? wif.modelWindow : null);
+  plan.stepGuard = w.guarded === true;
   // (0.5.0: a policy that asks for no window says nothing about it: the window is Claude Code's own)
   // (an alias word the mod did not resolve stays in the log, as in 0.4.6: the window is the cell's, the reason says what the model was)
   plan.windowReason = w.quiet ? null : plan.modelAlias ? `${w.reason} (the model is the alias word ${plan.modelAlias}, which the mod does not resolve)` : w.reason;
   const knobs = { ...res.knobs, 'window.tokens': { value: w.value, source: w.rule || 'none' } };
+  // 0.5.0 `ttl.main`: `auto` decided once, here, from the file of earlier headless runs (a reload decides nothing new)
+  let mainWasAuto = false;
+  if (knobs['ttl.main']) {
+    mainWasAuto = knobs['ttl.main'].value === 'auto';
+    const tm = await ttlMainStart($, st, plan, knobs['ttl.main'].value, t0);
+    plan.ttlAuto = tm.auto;
+    if (tm.value !== knobs['ttl.main'].value) knobs['ttl.main'] = { ...knobs['ttl.main'], value: tm.value };
+  }
   // B8: a switch whose component is off (a trip of this Claude Code version, this session's breaker) is not
   // asked for; what an earlier load of this process set is carried as before.
   await loadCompat($, st, now);
   plan.offComponents = [];
-  const desired = desiredSwitches(knobs).filter((d) => {
+  let desired = desiredSwitches(knobs).filter((d) => {
     const id = d.name === WINDOW_SWITCH ? 'window' : 'switches';
     const s = compState(st, id, cfg);
     if (!s.on && !plan.offComponents.includes(id)) plan.offComponents.push(id);
@@ -1752,10 +1964,20 @@ export async function applySession($, st, e, now, guard) {
   const env = await readSwitchEnv($);
   const related = await readRelatedEnv($);
   const settings = await readSettings($);
+  // 0.5.0 `ttl.main`: the two lifetimes move together or not at all (lib/lifecycle.mjs ttlPair); read before any set
+  const mainAsked = desired.find((d) => d.name === MAIN_TTL_SWITCH);
+  const pair = mainAsked ? ttlPair({ mainValue: mainAsked.value, sessionKnob: knobs['ttl.session'] ? knobs['ttl.session'].value : 'keep', env, related, settings, prior: plan.prior, auto: mainWasAuto && !plan.reload }) : null;
+  if (pair) desired = withTtlPair(desired, pair);
+  // `auto` never overrides a cache variable of the user (ENABLE_PROMPT_CACHING_1H included): the pick becomes `keep`, and
+  // the run's record says it did not run at 5m
+  if (pair && pair.skip === 'user-1h') {
+    plan.ttlAuto = { pick: 'keep', why: 'user-1h', chain: plan.ttlAuto ? plan.ttlAuto.chain : 0 };
+    if (st.hl && st.hl.sid === runSid(st, plan)) st.hl.auto = false;
+  }
   let windowSource = null;
   let cliWindow = false;
   if (!plan.reload && desired.some((d) => d.name === WINDOW_SWITCH)) {
-    const w = await windowInForce($);
+    const w = wifRead ? wif : await windowInForce($);
     windowSource = w ? w.source : UNKNOWN;
     // 0.5.0 (your values win): a `--autocompact` flag is the user's window; the command line is read only for this
     cliWindow = await cliWindowFlag($, st, plan.pid);
@@ -1764,7 +1986,7 @@ export async function applySession($, st, e, now, guard) {
   // (its marker says so; a marker that exists but cannot be read counts as lowered), and its session value goes back.
   const lowered = {};
   let coldMarker = null;
-  if (plan.reload && plan.pid && env[WINDOW_SWITCH] === String(cold.COLD_WINDOW)) {
+  if (plan.prior && plan.pid && env[WINDOW_SWITCH] === String(cold.COLD_WINDOW)) {
     const mfile = coldMarkerPath(st.dataDir, plan.pid);
     const mt = await readOrNull($, mfile);
     coldMarker = parseColdMarker(mt);
@@ -1778,7 +2000,7 @@ export async function applySession($, st, e, now, guard) {
     }
     if ((coldMarker && coldMarker.armed && (coldMarker.pid === null || coldMarker.pid === plan.pid)) || unreadable) lowered[WINDOW_SWITCH] = String(cold.COLD_WINDOW);
   }
-  plan.decisions = decideSwitches({ desired, env, settings, windowSource, prior: plan.prior, sessionId: plan.sessionId, related, inherited: {}, lowered, cliWindow });
+  plan.decisions = decideSwitches({ desired, env, settings, windowSource, prior: plan.prior, sessionId: plan.sessionId, related, inherited: {}, lowered, cliWindow, model: plan.model });
   // (0.5.0 WP6: `inherited` is decided after the sets, below: the heartbeat scan only labels a log line)
   plan.userWindow = [];
   plan.settingsRead = settings !== null;
@@ -1786,6 +2008,11 @@ export async function applySession($, st, e, now, guard) {
   const winAsked = desired.some((d) => d.name === WINDOW_SWITCH);
   plan.windowAsked = winAsked;
   const envWindowSet = typeof env[WINDOW_SWITCH] === 'string' && env[WINDOW_SWITCH].trim() !== '';
+  if (pair && pair.skip === 'user-1h') {
+    const d = plan.decisions.find((x) => x.name === MAIN_TTL_SWITCH);
+    if (d && pair.unreadable) Object.assign(d, { knob: 'ttl.main', action: UNKNOWN, note: `the environment could not be read (${pair.source})` });
+    else if (d) Object.assign(d, { knob: 'ttl.main', action: 'respect', source: `env (related): ${pair.source}` });
+  }
   // 0.5.0 (WP3, review F6; invariant I5): a policy that asks for no window decides nothing about a window the user set,
   // but the user's value is still logged as respected, once per process. A log line only; no decision changes.
   // (WP6: written before the sets with no other process known; an inherited window empties it after the scan.)
@@ -1795,7 +2022,7 @@ export async function applySession($, st, e, now, guard) {
     for (const n of ['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'DISABLE_AUTO_COMPACT', 'DISABLE_COMPACT', 'CLAUDE_CODE_DISABLE_1M_CONTEXT']) if (related[n] !== UNKNOWN && relatedIsChoice(n, related[n])) plan.userWindow.push({ source: `env (related): ${n}`, ...(n === 'DISABLE_COMPACT' || n === 'CLAUDE_CODE_DISABLE_1M_CONTEXT' ? {} : { value: envValue(n, related[n]) }) });
     // a settings key (the same helper the desired path uses, asked about the settings alone); the environment value
     // wins and is the one logged, so a user with both gets one event
-    const probe = envWindowSet ? null : decideSwitches({ desired: [{ name: WINDOW_SWITCH, value: 433000, rule: 'probe' }], env: {}, settings, windowSource: null, prior: null, sessionId: plan.sessionId, related: {}, inherited: {}, lowered: {} }).find((d) => d.name === WINDOW_SWITCH);
+    const probe = envWindowSet ? null : decideSwitches({ desired: [{ name: WINDOW_SWITCH, value: 433000, rule: 'probe' }], env: {}, settings, windowSource: null, prior: null, sessionId: plan.sessionId, related: {}, inherited: {}, lowered: {}, model: plan.model }).find((d) => d.name === WINDOW_SWITCH);
     if (probe && probe.action === 'respect') plan.userWindow.push({ source: probe.source || null, value: probe.value === undefined ? null : probe.value });
   }
   // The window left unset because the main model is not known: a decision `none` with its reason. Not when the
@@ -1803,12 +2030,20 @@ export async function applySession($, st, e, now, guard) {
   for (const d of plan.decisions) if (d.name === WINDOW_SWITCH && d.action === 'none' && w.value === null && !w.quiet && !plan.reload) d.note = w.reason;
   // A switch the user may have set but the read failed is left alone, and the failure is an error.
   for (const d of plan.decisions) if (d.action === UNKNOWN) plan.problems.push(`${d.name}: not set, ${d.note}`);
+  // `ttl.main` and the helper's value differ: neither is set, and the log says why (a decision `none` with its reason)
+  if (pair && pair.skip === 'helpers-differ' && !plan.reload) for (const d of plan.decisions) if (d.name === MAIN_TTL_SWITCH && d.action === 'none') d.note = 'helpers-differ';
   // 0.5.0 WP6: the sets in SET_ORDER (the window, the TTL switch, the rest); plan.decisions keeps SWITCHES order.
   for (const d of SET_ORDER.map((n) => plan.decisions.find((x) => x.name === n)).filter(Boolean)) {
     if (d.action !== 'set' && d.action !== 're-set') continue;
     if (guard && guard.expired) {
       d.result = 'not-set';
       d.note = 'the session-start deadline passed first';
+      continue;
+    }
+    // the helper that rides with the main lifetime is never set alone
+    if (d.viaMain && !plan.decisions.some((x) => x.name === MAIN_TTL_SWITCH && (x.action === 'set' || x.action === 're-set') && x.result === 'set')) {
+      d.result = 'not-set';
+      d.note = 'the main cache lifetime was not set: the helpers stay as they are';
       continue;
     }
     d.result = 'pending';
@@ -1828,8 +2063,18 @@ export async function applySession($, st, e, now, guard) {
       }
     } catch (err) {
       d.result = 'failed';
-      d.note = clip(String(err && err.message ? err.message : err), 200);
+      d.note = clip(scrubPaths(String(err && err.message ? err.message : err)), 200);
       plan.problems.push(`${d.name}: $.env.set failed: ${d.note}`);
+    }
+  }
+  // `ttl.main`: the main lifetime was set and the helpers' was not (the helper's set failed): the two differ in this session
+  // (the environment cannot be unset): a problem, a `not-applied` line, and the doctor says so
+  if (pair && pair.main && pair.helper) {
+    const md = plan.decisions.find((x) => x.name === MAIN_TTL_SWITCH);
+    const hd = plan.decisions.find((x) => x.name === HELPER_TTL_SWITCH);
+    if (md && md.result === 'set' && !(hd && (hd.result === 'set' || hd.action === 'kept' || hd.carried))) {
+      plan.pairBroken = true;
+      plan.problems.push(`${HELPER_TTL_SWITCH}: not set while ${MAIN_TTL_SWITCH} was: the two cache lifetimes differ in this session`);
     }
   }
   // 0.5.0 WP6: the heartbeat scan, after the sets (it only labels a log line: the switches it could tell from the
@@ -1856,7 +2101,7 @@ export async function applySession($, st, e, now, guard) {
   // B9b review F7: the plugin's window is back: the cold marker says so (a later reload finds nothing lowered).
   if (lowered[WINDOW_SWITCH] && plan.decisions.some((d) => d.name === WINDOW_SWITCH && d.action === 're-set' && d.result === 'set')) {
     try {
-      await writeBounded($, coldMarkerPath(st.dataDir, plan.pid), JSON.stringify({ v: 1, pid: plan.pid, armed: false, window: String(cold.COLD_WINDOW), prev: null, at: now, why: 'reload' }));
+      await writeBounded($, coldMarkerPath(st.dataDir, plan.pid), JSON.stringify({ v: 1, pid: plan.pid, armed: false, window: String(cold.COLD_WINDOW), prev: null, at: now, why: plan.reload ? 'reload' : 'new session' }));
     } catch (err) {
       // the next reload re-sets the window again (it is the plugin's own value either way)
     }
@@ -1913,7 +2158,7 @@ export async function afterSession($, st, plan, failed) {
   const observed = blocked ? null : seen;
   plan.observed = observed;
   plan.observeFailed = !blocked && obs && obs.failed ? obs.failed : null;
-  const window = WINDOW_SWITCH in inForce ? (observed ? (observed.source !== null ? { tokens: observed.raw, source: observed.source } : null) : plan.reload ? await windowInForce($) : null) : null;
+  const window = WINDOW_SWITCH in inForce ? (observed ? (observed.source !== null ? { tokens: observed.raw, source: observed.source } : null) : plan.reload ? await windowSeenOf($) : null) : null;
   // The window Claude Code uses when the plugin set none (the user's, a settings key, the model's own): R3.3.
   const windowSeen = WINDOW_SWITCH in inForce ? null : observed && observed.raw !== null && observed.source !== null ? { tokens: observed.raw, source: observed.source } : plan.reload && plan.prior && plan.prior.windowSeen && typeof plan.prior.windowSeen.tokens === 'number' && typeof plan.prior.windowSeen.source === 'string' ? { tokens: plan.prior.windowSeen.tokens, source: plan.prior.windowSeen.source.slice(0, 20) } : null;
   // B8 verify-on-first-use (class A, report only): each value this load set reads back; the window the
@@ -1982,6 +2227,8 @@ export async function afterSession($, st, plan, failed) {
     if (!windowDecided && plan.settingsRead && observed && observed.source === 'settings' && !found.some((x) => !String(x.source).startsWith('env'))) found.push({ source: 'session override (/autocompact or --autocompact)', value: observed.raw });
     for (const x of found) await log('respected-user-value', { name: WINDOW_SWITCH, knob: 'window.tokens', source: x.source, value: x.value === undefined ? null : safeValue(x.value) });
   }
+  // 0.5.0 `ttl.main: auto`: what it picked and why, once per session (never on a reload)
+  if (plan.ttlAuto && !plan.skipReason && !plan.reload) await writeLog($, st, event(sid, null, null, 'ttl', 'auto', { pick: plan.ttlAuto.pick, why: plan.ttlAuto.why, chain: plan.ttlAuto.chain }));
   if (plan.windowInherited && !plan.skipReason) await log('inherited', { name: WINDOW_SWITCH, knob: 'window.tokens', source: plan.windowInherited.source, value: plan.windowInherited.value === undefined ? null : safeValue(plan.windowInherited.value), reason: 'the value another live Claude Code process set with this plugin, inherited by this one; left alone' });
   for (const d of plan.decisions) {
     if (d.carried) continue;
@@ -1992,8 +2239,9 @@ export async function afterSession($, st, plan, failed) {
     else if (d.result === 'denied') await log('denied', { name: d.name, value: d.value, reason: d.note || null });
     else if (d.result === 'not-set') await log('not-applied', { name: d.name, knob: d.knob, reason: d.note || null });
   }
+  if (plan.pairBroken && !plan.skipReason) await log('not-applied', { name: HELPER_TTL_SWITCH, knob: 'ttl.main', reason: 'helper not set' });
   if (plan.problems.length) await logError($, st, 'lifecycle', new Error(plan.problems.slice(0, 10).join('; ')));
-  const common = { profile: plan.profile, reload: plan.reload, interactive: plan.isInteractive, model: plan.model, modelAlias: plan.modelAlias || undefined, modelOneM: plan.modelOneM || undefined, cell: plan.cell, pid: plan.pid, heartbeat: files[0] || null, windowReason: plan.windowReason || undefined, windowSeen: !plan.reload && windowSeen ? windowSeen : undefined, observeFailed: plan.observeFailed || undefined };
+  const common = { profile: plan.profile, reload: plan.reload, interactive: plan.isInteractive, model: reduceModelId(plan.model), modelAlias: plan.modelAlias || undefined, modelOneM: plan.modelOneM || undefined, cell: plan.cell, pid: plan.pid, heartbeat: files[0] ? baseName(files[0]) : null, windowReason: plan.windowReason || undefined, windowSeen: !plan.reload && windowSeen ? windowSeen : undefined, observeFailed: plan.observeFailed || undefined };
   if (plan.outcome === 'applied') {
     const pick = (a) => plan.decisions.filter((d) => d.action === a && !d.carried && inForce[d.name] !== undefined).map((d) => d.name);
     await log('applied', {
@@ -2005,6 +2253,9 @@ export async function afterSession($, st, plan, failed) {
       rules: Object.fromEntries(plan.decisions.filter((d) => d.rule && inForce[d.name] !== undefined).map((d) => [d.name, d.rule])),
       // a plain note on a window set while the command line could not be read (absent for everyone else)
       ...(plan.decisions.some((d) => d.name === WINDOW_SWITCH && d.action === 'set' && d.result === 'set' && typeof d.note === 'string') ? { notes: Object.fromEntries(plan.decisions.filter((d) => d.name === WINDOW_SWITCH && d.action === 'set' && d.result === 'set' && typeof d.note === 'string').map((d) => [d.name, d.note])) } : {}),
+      // 0.5.0 the step guard chose the value of a window this load set, or this process still has (a session continued after /clear
+      // keeps the window: its decision is `kept` and says the guard chose it); absent otherwise
+      ...(plan.decisions.some((d) => d.name === WINDOW_SWITCH && !d.carried && ((plan.stepGuard === true && (d.action === 'set' || d.action === 're-set') && d.result === 'set') || (d.action === 'kept' && d.rule === 'window.stepGuard'))) ? { stepGuard: true } : {}),
       window,
       firstSetMs: plan.firstSetMs === null || plan.firstSetMs === undefined ? undefined : plan.firstSetMs,
     });
@@ -2018,9 +2269,21 @@ export async function afterSession($, st, plan, failed) {
     });
   }
   // The idle-compaction facts for the keep-alive (W2 fix round F6): after the heartbeat and the start log, so a hung read cannot
-  // cost them; a skipped load keeps no keep-alive (nothing is read for it); a reload keeps what the start read.
-  if (!plan.skipReason && !(plan.reload && st.ic)) st.ic = await readIdleCompaction($, plan);
+  // cost them; a reload keeps what the start read. A start skipped because the plugin is off (disabled, profile
+  // off: `blocked`) or a headless one skipped for any reason keeps no keep-alive, so nothing is read for it; a start skipped for
+  // a policy reason still reads it where the session is interactive and the plugin is on: keep-alive and the cold-return line run
+  // for it, and the first ping must wait for Claude Code's idle compaction.
+  if ((!plan.skipReason || (plan.isInteractive && !blocked)) && !(plan.reload && st.ic)) st.ic = await readIdleCompaction($, plan);
   return hb;
+}
+
+// An error as the log carries it: its class and message (`Error: text`), never its stack (the stack names files).
+function errorText(err) {
+  try {
+    return err && typeof err === 'object' && typeof err.message === 'string' ? `${typeof err.name === 'string' && err.name ? err.name : 'Error'}: ${scrubPaths(err.message)}` : scrubPaths(String(err));
+  } catch (e) {
+    return 'error';
+  }
 }
 
 // Logs an `error` event: the line enters the log buffer at once (writeLog pushes before it writes);
@@ -2031,7 +2294,7 @@ async function logError($, st, where, err) {
   try {
     let sid = await bounded($, sessionId($), LOG_MS);
     if (sid === TIMED_OUT || typeof sid !== 'string') sid = lastSessionId;
-    await bounded($, writeLog($, st, event(sid, null, null, 'error', where, { message: clip(String(err && err.stack ? err.stack : err), 600) })), LOG_MS);
+    await bounded($, writeLog($, st, event(sid, null, null, 'error', where, { message: clip(errorText(err), 600) })), LOG_MS);
   } catch (e) {
     // ignore
   }
@@ -2786,7 +3049,7 @@ async function outsideRun($, o, j) {
     }
   }
   try {
-    await writeLog($, st, event(lastSessionId, null, null, 'command', 'outside-turn', { command: j.which, ms: clock() - t0, ok: !failed, exitCode: r && Number.isInteger(r.exitCode) ? r.exitCode : null, file: j.file || null }));
+    await writeLog($, st, event(lastSessionId, null, null, 'command', 'outside-turn', { command: j.which, ms: clock() - t0, ok: !failed, exitCode: r && Number.isInteger(r.exitCode) ? r.exitCode : null, file: j.file ? baseName(String(j.file)) : null }));
   } catch (err) {
     // logging only
   }
@@ -2888,7 +3151,22 @@ export async function outsideTurn($, signal, which, spec) {
 
 async function onCommand($, e, next) {
   const which = e && e.command === PROFILE_COMMAND ? 'profile' : e && e.command === STATS_COMMAND ? 'stats' : e && e.command === DOCTOR_COMMAND ? 'doctor' : e && e.command === AGENTS_COMMAND ? 'agents' : e && e.command === HANDOFF_COMMAND ? 'handoff' : e && e.command === AUDIT_COMMAND ? 'audit' : null;
-  if (!which) return next(e);
+  if (!which) {
+    // I5: the person types `/autocompact <value>` while the plugin's own window is in force: it steps back first, so Claude Code
+    // applies the value as it would without the plugin (the variable would answer "set and takes precedence"). Fails open.
+    if (e && e.command === 'autocompact' && typeof e.args === 'string' && e.args.trim() !== '') {
+      // The handler's own guard: once it stops waiting, a step-back that has not yet unset anything is cancelled (Claude Code has
+      // already answered the command by then); one whose unset has happened finishes its bookkeeping.
+      const guard = { expired: false };
+      try {
+        await bounded($, autocompactStepBack($, guard), LOG_MS);
+      } catch (err) {
+        // the command runs as it would without the plugin
+      }
+      guard.expired = true;
+    }
+    return next(e);
+  }
   let signal = null;
   try {
     signal = next && next.signal ? next.signal : null;
@@ -2929,6 +3207,57 @@ async function onCommand($, e, next) {
       exitCode: 1,
     };
   }
+}
+
+// The step back (see onCommand). Only for the plugin's own window with the levers on (a cold cut's lower value counts as
+// the plugin's own while the cut is pending). The variable is unset by the one set path (setSwitch); the process then holds
+// no window of its own: the session plan and both heartbeats say "respected, source: the slash command" (no value), an armed
+// cold cut is disarmed (its timer sets nothing), and one line names the switch and the source, never the argument.
+async function autocompactStepBack($, guard) {
+  const plan = st.sessionPlan;
+  if (!plan || !Array.isArray(plan.decisions)) return;
+  const cfg = await getConfig($, st, clock());
+  if (!(cfg && leversOn(cfg))) return;
+  if (guard && guard.expired) return;
+  const pend = st.cold.pending;
+  const cut = pend ? pend.prev : st.cold.unrestored;
+  const ownValue = switchesInForce(plan.decisions)[WINDOW_SWITCH];
+  const lowered = typeof cut === 'string' && ownValue !== undefined && String(ownValue) === cut ? String(cold.COLD_WINDOW) : null;
+  const w = await windowIsOwn($, null, lowered);
+  if (!w.own) return;
+  if (guard && guard.expired) return; // the command already ran: nothing is unset, nothing said
+  const r = await setSwitch($, WINDOW_SWITCH, undefined);
+  if (!r || typeof r !== 'object' || typeof r.deny === 'string' || typeof r.refused === 'string') return;
+  // From here the window is the person's for the rest of this process.
+  const decision = { name: WINDOW_SWITCH, knob: 'window.tokens', action: 'respect', source: SLASH_WINDOW_SOURCE };
+  const at = plan.decisions.findIndex((d) => d && d.name === WINDOW_SWITCH);
+  if (at >= 0) plan.decisions[at] = decision;
+  else plan.decisions.push(decision);
+  st.cold.pending = null;
+  st.cold.unrestored = null;
+  try {
+    if (pend && pend.timer && typeof pend.timer.cancel === 'function') pend.timer.cancel();
+  } catch (err) {
+    // the timer then finds nothing to restore
+  }
+  const sid = plan.sessionId || lastSessionId;
+  const files = [];
+  if (st.dataDir) {
+    if (plan.pid) files.push(processHeartbeatPath(st.dataDir, plan.pid));
+    if (sid) files.push(heartbeatPath(st.dataDir, sid));
+  }
+  for (const f of files) {
+    try {
+      const hb = parseHeartbeat(await readOrNull($, f));
+      if (!hb) continue;
+      const sw = hb.switches && typeof hb.switches === 'object' && !Array.isArray(hb.switches) ? hb.switches : {};
+      await writeBounded($, f, JSON.stringify({ ...hb, switches: { ...sw, [WINDOW_SWITCH]: { action: 'respect', source: SLASH_WINDOW_SOURCE } }, window: null }));
+    } catch (err) {
+      // a reload then finds the older heartbeat; this load stands down all the same
+    }
+  }
+  if (cut !== null && cut !== undefined) await coldMarkerDone($, plan.pid || null, 'slash');
+  await writeLog($, st, event(sid, null, null, 'lifecycle', 'respected-user-value', { name: WINDOW_SWITCH, knob: 'window.tokens', source: SLASH_WINDOW_SOURCE, value: null }));
 }
 
 // session.measure (after each main-thread turn, and when a rate-limit window moves): a `limits` record,
@@ -2982,7 +3311,19 @@ async function onSessionEnd($, e, next) {
     // the process ends; a resumed session sets its own window
   }
   try {
+    // 0.5.0 `ttl.main`: this headless session joins the file of runs (bounded; a failure costs only the record)
+    await bounded($, ttlMainEnd($), 600);
+  } catch (err) {
+    // the record only
+  }
+  try {
     // 0.5.0 WP7 W5: a hint still waiting for its outcome is dropped (neither followed nor ignored); after /clear or a resume its line goes.
+    coldLineCancel();
+    // /clear after a `cold-return` line is the person doing what it said (a fresh start): followed (bounded; saved in the background)
+    if (e && e.reason === 'clear' && st.hints.pending.has('cold-return')) {
+      st.hints.pending.delete('cold-return');
+      await bounded($, hintOutcome($, 'cold-return', 'followed'), 300);
+    }
     st.hints.pending.clear();
     if (st.hints.statusId && e && (e.reason === 'clear' || e.reason === 'resume')) await bounded($, hintClear($), 300);
   } catch (err) {
@@ -3496,6 +3837,12 @@ async function* onStep($, e, next) {
     // the ledger only
   }
   try {
+    // 0.5.0 `ttl.main`: the request into this headless session's record (numbers only)
+    ttlMainNote(e, result, startMs);
+  } catch (err) {
+    // the record only
+  }
+  try {
     // B9b: the loop came back after an idle period that had keep-alive pings: its outcome.
     kaAfterRequest($, e, result, startMs);
   } catch (err) {
@@ -3539,6 +3886,9 @@ async function* onStep($, e, next) {
       } catch (err) {
         // the hint only
       }
+      // 0.5.0 WP7 W6: the start prefix listing (counts only, once per session): in the background (the step's result never waits
+      // for it; the session is marked first, so it runs once), bounded on its own, failing open.
+      void prefixListingLater($, e, result);
     };
     if ((await bounded($, after(), AFTER_MS)) === TIMED_OUT) await logError($, st, 'turn.step.after', timedOut(AFTER_MS, 'result returned unchanged'));
   } catch (err) {
@@ -3589,7 +3939,7 @@ async function readCell($, st, e, cfg, now) {
   const id = e && typeof e.agentId === 'string' && e.agentId !== '' ? e.agentId : null;
   const agent = id ? await resolveAgent($, st, id, now) : null;
   const last = st.lastStep.get(id || 'main') || null;
-  const teams = typeof st.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS === 'string' ? /^(1|true)$/i.test(st.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS.trim()) : undefined;
+  const teams = teamsOn(st.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS);
   return makeCell(
     {
       model: last ? last.model : null,
@@ -4086,8 +4436,7 @@ async function decidePlacement($, st, now) {
       model = null;
     }
   }
-  const t = st.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS;
-  const cell = makeCell({ model, oneM, kind: st.mainKind, teams: typeof t === 'string' ? /^(1|true)$/i.test(t.trim()) : undefined }, cfg);
+  const cell = makeCell({ model, oneM, kind: st.mainKind, teams: teamsOn(st.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS) }, cfg);
   const res = resolveCell({ cell, cfg, defaults: st.defaults, explicit: st.explicit, shipped: pol.shipped, overlay: pol.overlay });
   const blocked = readBlocked(st, pol, res);
   if (blocked) return { defer: false, reason: blocked, blocked: true };
@@ -4146,9 +4495,8 @@ async function computeDiet($, st, id, now) {
   // one-shot subagent (as the rules text does, B2); never removal without the spawn facts.
   const kind = main ? st.mainKind : agent && agent.kind ? agent.kind : agent ? 'subagent-oneshot' : null;
   const last = st.lastStep.get(main ? 'main' : id) || null;
-  const t = st.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS;
   const model = (agent && agent.model) || (facts && facts.model) || (last && last.model) || (main && st.sessionPlan ? st.sessionPlan.model : null);
-  const cell = makeCell({ model, effort: last ? last.effort : null, kind, kindGroup: main ? 'main' : agent && agent.group ? agent.group : 'subagent', agentType: agent ? agent.type : null, name: agent ? agent.name : null, hunterText: agent && typeof agent.hunter === 'boolean' ? agent.hunter : null, teams: typeof t === 'string' ? /^(1|true)$/i.test(t.trim()) : undefined }, cfg);
+  const cell = makeCell({ model, effort: last ? last.effort : null, kind, kindGroup: main ? 'main' : agent && agent.group ? agent.group : 'subagent', agentType: agent ? agent.type : null, name: agent ? agent.name : null, hunterText: agent && typeof agent.hunter === 'boolean' ? agent.hunter : null, teams: teamsOn(st.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS) }, cfg);
   const res = resolveCell({ cell, cfg, defaults: st.defaults, explicit: st.explicit, shipped: pol.shipped, overlay: pol.overlay });
   const blocked = readBlocked(st, pol, res);
   if (blocked) return { ...NO_DIET(blocked), persist: false, blocked: true };
@@ -4531,6 +4879,14 @@ async function checkRules($, st, e, r, startMs) {
 
 async function onClassicSessionStart($, e, next) {
   const t0 = clock();
+  try {
+    // 0.5.0 WP7 W7 fix round: how this session began (a resume or `--continue` shows its whole conversation to the first request seen:
+    // that is no start prefix for the `cold-return` line's /clear figure). `compact` and any other source leave it as it was.
+    const src = e && typeof e.source === 'string' ? e.source : null;
+    if (src === 'startup' || src === 'resume' || src === 'clear') st.hints.resumed = src === 'resume';
+  } catch (err) {
+    // the line's figure only
+  }
   const r = await next(e);
   try {
     if (!st.canaryDone.has('rules')) void bounded($, checkRules($, st, e, r, t0), AFTER_MS);
@@ -4620,7 +4976,7 @@ async function addOnDeliver($, st, id, via) {
         if (!NOT_RUNNING.test(reason)) noteFailure($, st, 'agent-note', { code: 'refused' });
       }
     } catch (err) {
-      reason = clip(String((err && err.message) || err), 200) || 'error';
+      reason = clip(scrubPaths(String((err && err.message) || err)), 200) || 'error';
       if (!NOT_RUNNING.test(reason)) noteFailure($, st, 'agent-note', err);
     }
   }
@@ -5156,14 +5512,17 @@ export async function planCompaction($, st, e, now, guard) {
   if (loop !== 'main' && !cell.kind) return native('kind-unknown');
   const k = (name) => (res.knobs[name] ? res.knobs[name].value : undefined);
   const sid = lastSessionId || (await sessionId($));
+  // 0.5.0 X2 F9: the switch and related environment are read once for this check and passed down; whether the window
+  // in force is the plugin's own is windowIsOwn's answer (a percent override or auto compaction switched off by the
+  // user: not its own, no hold-back).
   const env = await readSwitchEnv($);
+  const related = await readRelatedEnv($);
   const floorRaw = env[WINDOW_SWITCH];
   const floor = typeof floorRaw === 'string' && /^\d{6,7}$/.test(floorRaw) ? Number(floorRaw) : null;
   const own = st.sessionPlan ? switchesInForce(st.sessionPlan.decisions)[WINDOW_SWITCH] : undefined;
-  // A percent override is the user's window choice too: then the floor is not the plugin's alone.
-  const pctSet = typeof (await readRelatedEnv($)).CLAUDE_AUTOCOMPACT_PCT_OVERRIDE === 'string';
-  const floorIsOwn = floor !== null && own !== undefined && String(own) === String(floorRaw) && !pctSet;
+  const floorIsOwn = floor !== null && (await windowIsOwn($, { env, related, own })).own;
   let want = k('window.tokens');
+  let wantIsUser = false;
   // 0.5.0 (your values win): an agent definition that sets its own `autoCompactWindow` fixes that agent's compaction
   // point: its loop is waited for until THAT window (never the cell's value), and the plugin says so once. A teammate
   // has no skip: the process window is the lower one and Claude Code takes the lowest of the two.
@@ -5194,6 +5553,7 @@ export async function planCompaction($, st, e, now, guard) {
         }
       } else {
         want = userWin;
+        wantIsUser = true;
         if (!agentRec.defWindowLogged) {
           agentRec.defWindowLogged = true;
           await writeLog($, st, event(sid, loop, agentRec.type, 'lifecycle', 'respected-user-value', { name: WINDOW_SWITCH, knob: 'window.tokens', source: 'agent definition autoCompactWindow', value: null }));
@@ -5214,11 +5574,26 @@ export async function planCompaction($, st, e, now, guard) {
       modelWindow = null;
     }
   }
+  // 0.5.0 round X2: where the step guard is on for this cell and the agent's own model has a price step, the hold-back
+  // target is at most the guard's value for that model (the pure function of the main cell's guard); a value the user set (the
+  // definition's own window) is never lowered, and a model with no step is unchanged.
+  if (loop !== 'main' && cell.kind !== 'teammate' && !wantIsUser && Number.isInteger(want) && typeof cell.model === 'string') {
+    const g = stepGuardOf(st, cfg, cell.model, res.knobs, { value: want }, false, modelWindow);
+    if (g && g.guarded === true && Number.isInteger(g.value) && g.value < want) want = g.value;
+  }
   // 1. per-agent window
   if (trigger === 'auto' && !restub && !coldMode && compOn(st, 'window-skip', cfg)) {
     const size = compact.sizeNow(lastCtx, compact.historyChars(e.messages));
     const sk = st.compact.skips.get(loop);
-    const w = compact.windowSkip({ trigger, kind: cell.kind, floor, floorIsOwn, wantWindow: Number.isInteger(want) ? want : null, size, modelWindow, lastOk: !(loopRec && loopRec.ok === false), sinceSkip: !sk || sk.since });
+    const w = compact.windowSkip({ trigger, kind: cell.kind, floor, floorIsOwn, wantWindow: Number.isInteger(want) ? want : null, size, modelWindow, lastOk: !(loopRec && loopRec.ok === false), sinceSkip: !sk || sk.since, sizeSure: lastCtx !== null });
+    if (w.reason === 'below-floor-firing') {
+      // a lower limit of this agent's own is in force (not the user's definition we can read): said once per agent type, no value
+      const rec = st.agents.get(loop) || null;
+      if (rec && !st.compact.defNoted.has(`low:${rec.type}`)) {
+        st.compact.defNoted.add(`low:${rec.type}`);
+        await writeLog($, st, event(sid, loop, rec.type, 'lifecycle', 'respected-user-value', { name: WINDOW_SWITCH, knob: 'window.tokens', source: 'an agent window below the process window, inferred from its compaction point', value: null }));
+      }
+    }
     if (w.skip) {
       // Verify on first use: the loop's next request reads its cache (the skip left the conversation as it was).
       if (!st.compact.verify.has(loop)) st.compact.verify.set(loop, { component: 'window-skip', at: clock(), errors: 0, prevAt: prevRequestAt(st, loop), prefixEst: lastCtx });
@@ -5259,8 +5634,7 @@ export async function planCompaction($, st, e, now, guard) {
     // reported at the start while the window in force is the one it was read under (no cold cut or user change
     // since); every other case the engine's rule for the window (floor capped by the model's, the percent override).
     const mw = await hardWindow();
-    const rel = await readRelatedEnv($);
-    const pn = typeof rel.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE === 'string' ? parseFloat(rel.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE.trim()) : NaN;
+    const pn = typeof related.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE === 'string' ? parseFloat(related.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE.trim()) : NaN;
     const pctNow = Number.isFinite(pn) && pn > 0 && pn <= 100 ? pn : null;
     const fw = mw === null ? null : floor !== null ? Math.min(floor, mw) : mw;
     let firing = fw === null ? null : compact.firingPoint(fw, pctNow);
@@ -5360,7 +5734,6 @@ export async function planCompaction($, st, e, now, guard) {
     return refused('invariant-failed', { problems: check.problems.slice(0, 5) });
   }
   const loopWindow = floorIsOwn && Number.isInteger(want) && want > floor && cell.kind !== 'teammate' ? want : floor;
-  const related = await readRelatedEnv($);
   const pct = typeof related.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE === 'string' ? related.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE : null;
   // B7 review F13: the size is the upper estimate (a large result after the last request counts); with no floor,
   // the model's own window (an agent's contextWindowSize; the main session's from the context breakdown).
@@ -5616,7 +5989,7 @@ const lifeLog = (sid, agent, action, fields) => event(sid || lastSessionId, agen
 
 // The facts of one record for a policy cell (the record's own kind unless one is given).
 function recCell(st, rec, kind, cfg) {
-  const teams = typeof st.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS === 'string' ? /^(1|true)$/i.test(st.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS.trim()) : undefined;
+  const teams = teamsOn(st.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS);
   const k = kind || rec.kind || (rec.id === 'main' ? st.mainKind : null);
   const a = rec.id && rec.id !== 'main' ? st.agents.get(rec.id) : null;
   return makeCell(
@@ -5926,7 +6299,7 @@ export async function noteTeammate5m($, st, e, result) {
   const ev = event(lastSessionId, id, type, 'cache-ttl', 'teammate-5m', {
     type,
     name: (a && a.name) || (rec && rec.name) || null,
-    model: typeof model === 'string' ? model.slice(0, 80) : null,
+    model: reduceModelId(model),
     cacheWrite5m: u.cw5,
     cacheWrite1h: u.cw1,
     ctx: u.in + u.cr + u.cw,
@@ -6700,7 +7073,7 @@ async function kaNet($) {
   if (st.ka.net && clock() - st.ka.netAt < KA_NET_TTL_MS) return st.ka.net;
   st.ka.netAt = clock();
   const dir = joinPath(st.dataDir, 'keepalive');
-  const list = ((await listOrNull($, dir)) || []).filter((f) => f && f.kind === 'file' && /\.json$/.test(f.name) && clock() - (Number(f.mtimeMs) || 0) <= ka.NET_WINDOW_MS);
+  const list = ((await listOrNull($, dir)) || []).filter((f) => f && f.kind === 'file' && /\.json$/.test(f.name) && !/^ic-/.test(f.name) && clock() - (Number(f.mtimeMs) || 0) <= ka.NET_WINDOW_MS);
   list.sort((a, b) => (Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0));
   const texts = [];
   for (const f of list.slice(0, ka.NET_MAX_FILES)) {
@@ -6942,7 +7315,30 @@ async function kaBeginIdle($, loop) {
 }
 
 // The timer fired: the gate again with fresh facts, then the ping (or a later due time, or the stop).
+// 0.5.0 X2 F6: after `/reload-plugins` a new load of this module writes this process's heartbeat with its own load id,
+// and cannot cancel the timers the old load armed. A timer callback asks first: the heartbeat of this process (one
+// bounded read) names another load than this one: stand down. A heartbeat that is missing, unreadable or slow says
+// nothing: the callback goes on as it always did (fail open).
+async function supersededLoad($) {
+  try {
+    const pid = st.sessionPlan && st.sessionPlan.pid ? st.sessionPlan.pid : null;
+    if (!pid || !st.dataDir) return false;
+    const text = await bounded($, readOrNull($, processHeartbeatPath(st.dataDir, pid)), LOG_MS);
+    if (text === TIMED_OUT || text === null) return false;
+    const hb = parseHeartbeat(text);
+    if (!hb || String(hb.pid) !== String(pid) || typeof hb.loadId !== 'string' || hb.loadId === '' || hb.loadId === st.loadId) return false;
+    // a stale heartbeat of a dead process with the same pid names another process start: where both are known and differ, no stand-down
+    const mine = st.sessionPlan.procStart;
+    const theirs = hb.procStart;
+    if (mine !== null && mine !== undefined && theirs !== null && theirs !== undefined && String(mine) !== String(theirs)) return false;
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
 async function kaFire($, loop, key) {
+  if (await supersededLoad($)) return;
   st.ka.timers.delete(loop);
   if (st.ka.firing.has(loop)) return;
   st.ka.firing.add(loop);
@@ -7221,7 +7617,10 @@ function kaSettle($, loop, idle, returnAt, cr, why) {
 // After each request of a loop (turn.step, after `next`): a request after the idle period settles it.
 function kaAfterRequest($, e, result, startMs) {
   const loop = loopId(e);
-  if (loop === 'main') kaCancel('main');
+  if (loop === 'main') {
+    kaCancel('main');
+    coldLineCancel(); // 0.5.0 WP7 W7: a request of the main loop: the cache is in use
+  }
   const idle = st.ka.idles.get(loop);
   if (!idle) return null;
   const rec = st.life.ledger.agents.get(loop);
@@ -7236,6 +7635,7 @@ function kaAfterRequest($, e, result, startMs) {
 // The person is back (typing, a recalled entry, a prompt): the main loop's idle period gets no more pings.
 function kaPersonBack(why) {
   st.ka.personAt = clock();
+  coldLineCancel(); // 0.5.0 WP7 W7: the person is back: no `cold-return` line for this idle period
   const idle = st.ka.idles.get('main');
   const had = kaCancel('main');
   if (idle && (had || idle.pings.length) && !idle.stopped) kaStop('main', idle, `person-${why}`);
@@ -7261,14 +7661,17 @@ function kaEnd($, e) {
 
 // The window this plugin set for the session is the one in force (never a user value, no percent override, auto
 // compaction not switched off): the only case the plugin lowers it for a moment and puts it back.
-async function windowIsOwn($) {
-  const env = await readSwitchEnv($);
+// `read` (optional): the switch and related environment a caller already read ({ env, related }, and the plugin's own
+// value `own` of its state): one compaction check reads them once and passes them down.
+// `lowered` (optional, a string): the plugin's own temporary lower value, which counts as its own window too.
+async function windowIsOwn($, read = null, lowered = null) {
+  const env = read ? read.env : await readSwitchEnv($);
   const raw = env[WINDOW_SWITCH];
-  const own = st.sessionPlan ? switchesInForce(st.sessionPlan.decisions)[WINDOW_SWITCH] : undefined;
-  const related = await readRelatedEnv($);
+  const own = read && 'own' in read ? read.own : st.sessionPlan ? switchesInForce(st.sessionPlan.decisions)[WINDOW_SWITCH] : undefined;
+  const related = read ? read.related : await readRelatedEnv($);
   const off = ['DISABLE_AUTO_COMPACT', 'DISABLE_COMPACT', 'CLAUDE_CODE_DISABLE_1M_CONTEXT'].some((n) => related[n] === UNKNOWN || relatedIsChoice(n, related[n])); // (a variable that cannot be read counts as set: the cut stays off)
   const pct = typeof related.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE === 'string';
-  return { own: typeof raw === 'string' && /^\d{6,7}$/.test(raw) && own !== undefined && String(own) === raw && !pct && !off, raw };
+  return { own: typeof raw === 'string' && /^\d{6,7}$/.test(raw) && own !== undefined && (String(own) === raw || (lowered !== null && raw === lowered)) && !pct && !off, raw };
 }
 
 // Arms a cut for `loop` when its cache is cold (main: at prompt.submit; a resumed subagent: at its agent.spawn).
@@ -7475,6 +7878,7 @@ async function restubArmAgent($, loop, guard) {
 
 // Puts the plugin's window back (once); a failure is kept and retried at the next request of any loop.
 async function coldRestore($, why) {
+  if (why === 'timer' && (await supersededLoad($))) return null;
   const p = st.cold.pending;
   const prev = p ? p.prev : st.cold.unrestored;
   if (prev === null || prev === undefined) return null;
@@ -7570,6 +7974,7 @@ async function onTurnComplete($, e, next) {
     } else if (loop === 'main' ? st.mainKind === 'main-interactive' : st.mainKind === 'main-interactive' && st.life.ledger.agents.has(loop)) {
       void bounded($, kaBeginIdle($, loop), KA_ARM_MS).then(
         async (x) => {
+          if (loop === 'main') coldLineArm($); // 0.5.0 WP7 W7: the line's own timer, beside the keep-alive's
           if (x === TIMED_OUT) await logError($, st, 'keepalive', timedOut(KA_ARM_MS, 'no keep-alive for this idle period'));
           await bounded($, lifeFlushEvents($, st), AFTER_MS);
         },
@@ -7706,11 +8111,34 @@ function kaIdleCompaction(e) {
     // The stop this idle had before (null when none): a skipped compaction gives it back (kaIdleCompactionSkipped).
     idle.icPrev = idle.stopped || null;
     kaCancel('main');
+    coldLineCancel(); // 0.5.0 WP7 W7: the cache is the summary's: no `cold-return` line
     kaStop('main', idle, 'idle-compaction');
     st.life.events.push(kaLog('main', 'ic-seen', { ctx: idle.ctx, idleMs: at - idle.endAt, trigger: e.trigger }));
     return idle;
   } catch (err) {
     return null; // the compaction goes on as it was
+  }
+}
+
+// The record of idle compactions seen: `<data>/keepalive/ic-<engine version>.json` = { v: 1, fired, lastAt } (a count and a time,
+// nothing else; the doctor reads it). One read-merge-write per compaction seen, in the background, every step bounded; any failure
+// leaves the record as it was and decides nothing (the keep-alive does not read it).
+async function icRecord($) {
+  try {
+    if (!st.dataDir) return;
+    const version = await bounded($, engineVer($, st), LOG_MS);
+    if (typeof version !== 'string' || !/^[0-9A-Za-z._+-]{1,70}$/.test(version)) return;
+    const file = joinPath(st.dataDir, 'keepalive', `ic-${version}.json`);
+    let fired = 0;
+    try {
+      const j = JSON.parse(await bounded($, readOrNull($, file), LOG_MS));
+      if (j && j.v === 1 && Number.isInteger(j.fired) && j.fired >= 0 && j.fired < 1e9) fired = j.fired;
+    } catch (err) {
+      // no record yet, or a damaged one: counting starts again
+    }
+    await writeBounded($, file, JSON.stringify({ v: 1, fired: fired + 1, lastAt: clock() }));
+  } catch (err) {
+    // the record only
   }
 }
 
@@ -7741,13 +8169,37 @@ async function onCompactionCards($, e, next) {
     // the hint only
   }
   const marked = kaIdleCompaction(e);
+  // 0.5.0 WP7 W7: a compaction of the main loop (any trigger) ends the line's idle period: the cache will be the summary's
+  const mainCompaction = !(e && e.agentId);
+  const coldIdle = mainCompaction ? st.ka.idles.get('main') : null;
+  if (mainCompaction) {
+    coldLineCancel();
+    st.coldLine.compacting += 1;
+    // a precompute installs nothing (the cache stays the old conversation's); every other trigger is taken to compact until the
+    // plugin's own answer says it did not
+    if (coldIdle && e && e.trigger !== 'precompute') st.coldLine.compactedKey = coldIdle.key;
+  }
   cardUnclean(st, 'compaction');
   const counted = cardStepStart(st); // in flight for the learner too
   try {
     const result = await onCompaction($, e, next);
-    if (marked && result && typeof result === 'object' && typeof result.skip === 'string') await kaIdleCompactionSkipped($, marked);
+    const skipped = !!(result && typeof result === 'object' && typeof result.skip === 'string');
+    if (marked && skipped) await kaIdleCompactionSkipped($, marked);
+    // the doctor's record of idle compactions seen on this Claude Code version (background, fails open): only a compaction
+    // the plugin's own handler let through counts
+    if (marked && !skipped) void icRecord($);
+    // 0.5.0 WP7 W7 fix round: a precompute, or a compaction the plugin answered with a skip, left the cache as it was: the line is armed
+    // again where the person has not come back since the idle began (a manual compaction is the person's own act: no line)
+    if (coldIdle && (skipped || (e && e.trigger === 'precompute'))) {
+      if (skipped && st.coldLine.compactedKey === coldIdle.key) st.coldLine.compactedKey = null;
+      // a precompute is armed again only where idle compaction cannot act (the condition kaIdleCompaction uses): where it may, its
+      // compaction can still come after the line, and the line would have said the whole context is written again
+      const icMayAct = !!(st.ic && st.ic.known !== 'off');
+      if (e && e.trigger !== 'manual' && !(e.trigger === 'precompute' && icMayAct) && !st.ka.turnOpen && st.ka.idles.get('main') === coldIdle && st.ka.personAt < coldIdle.endAt) coldLineArm($);
+    }
     return result;
   } finally {
+    if (mainCompaction) st.coldLine.compacting = Math.max(0, st.coldLine.compacting - 1);
     cardStepEnd(st, counted, true);
     cardUnclean(st, 'compaction');
   }
@@ -7773,6 +8225,8 @@ export function createHintState() {
     figure: 0, // the price-step figure so far (estimate, USD)
     seen: null, // { key, step }: the last above-step request's model key and step (for the text)
     statusId: null, // the hint whose line is on the status line now
+    firstCtx: null, // the prompt size of this session's first main request (what a fresh start would write; `cold-return`)
+    resumed: false, // the session began as a resume or `--continue` (the classic SessionStart source): no start prefix is taken
     skipped: new Set(), // `id|reason` already logged this session
     settled: new Set(), // ids with nothing more to decide this session (shown, asleep, off, ui failed, ...)
     saving: false,
@@ -7882,6 +8336,8 @@ async function hintClear($) {
 async function hintOutcome($, id, outcome) {
   try {
     const H = st.hints;
+    // a settled hint (followed or ignored) leaves the status line at once
+    if (H.statusId === id) await hintClear($);
     if (!H.state) return;
     const conf = hints.hintConfig(st.cfg);
     const before = H.state.hints[id];
@@ -7909,6 +8365,12 @@ const hintResolvers = {
       if (!(r.step && r.prompt > p.lo)) return 'drop';
       return p.requests >= 3 ? 'ignored' : 'keep';
     },
+  },
+  // The line of a lapsed cache: ignored when the person's next main request goes out after their prompt with no compaction and
+  // no /clear of theirs in between (a request before any prompt is nobody's choice: kept). A compaction they ask for follows it.
+  'cold-return': {
+    followedByCompaction: true,
+    resolve: (p) => (p.prompted ? 'ignored' : 'keep'),
   },
 };
 
@@ -7944,6 +8406,8 @@ async function hintTryShow($, id, figureUsd, text, facts) {
     return;
   }
   const saved = await hintState($);
+  // a line that waited for the file is only for the moment it was due for: not any more, nothing is shown or settled
+  if (facts && typeof facts.stillDue === 'function' && !facts.stillDue()) return;
   if (!saved) {
     hintSkip($, id, 'state');
     H.settled.add(id);
@@ -7967,8 +8431,87 @@ async function hintTryShow($, id, figureUsd, text, facts) {
   H.statusId = id;
   H.state = hints.noteShown(H.state || saved, id, sid, clock());
   H.pending.set(id, { id, requests: 0, lo: facts.lo, prompted: false });
-  hintPush($, 'shown', { id, figureUsd: Number(figureUsd.toFixed(2)), budgetUsd: Number(r.budget.toFixed(2)), modelId: facts.key, aboveTokens: facts.lo, factor: facts.factor, source: facts.source });
+  hintPush($, 'shown', { id, figureUsd: Number(figureUsd.toFixed(2)), budgetUsd: Number(r.budget.toFixed(2)), modelId: facts.key, ...facts.fields });
   hintSaveLater($);
+}
+
+// 0.5.0 WP7 W6 (advice, pull only): what the start prefix of a session lists, as token COUNTS, for the doctor, audit and stats rows
+// (event `prefix/listing`). Once per session, after its first main request with usage: ONE `$.session.usage({ breakdown: 'summary' })`
+// (never `full`), bounded, failing open. Counts and allow-listed attachment type words only: no name, no path, no text of any
+// listed skill, agent, command, tool or memory file (I7); a type word not on the list is summed into `other`.
+const LISTING_TYPES = new Set(['skill_listing', 'agent_listing_delta', 'deferred_tools_delta', 'mcp_instructions_delta', 'prompt_snapshot', 'session_context', 'environment', 'model', 'date', 'total_tokens_reminder', 'budget_usd', 'credential_org', 'remote_session_change']);
+const LISTING_SECTIONS = ['skills', 'agents', 'slashCommands', 'mcpTools', 'memoryFiles'];
+const listingNum = (x) => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? Math.round(x) : null);
+const listingRows = (rows) => (Array.isArray(rows) ? rows.slice(0, 5000) : []);
+const listingSum = (rows) => listingRows(rows).reduce((n, r) => n + (r && typeof r === 'object' ? listingNum(r.tokens) || 0 : 0), 0);
+function listingSection(v) {
+  if (Array.isArray(v)) return { n: v.length, tokens: listingSum(v) };
+  if (!v || typeof v !== 'object') return null;
+  // The count is what the summary carries for it: `total` (agents and memory files), `totalSkills` (skills), `totalCommands`
+  // (slash commands), else the length of the row list (`rows`, or the skills' `skillFrontmatter`). A section with no count
+  // gives tokens only: a count the plugin does not have is never printed as 0.
+  const list = Array.isArray(v.rows) ? v.rows : Array.isArray(v.skillFrontmatter) ? v.skillFrontmatter : null;
+  let n = listingNum(v.total);
+  if (n === null) n = listingNum(v.totalSkills);
+  if (n === null) n = listingNum(v.totalCommands);
+  if (n === null && list) n = listingRows(list).length;
+  let tokens = listingNum(v.tokens);
+  if (tokens === null && list) tokens = listingSum(list);
+  if (tokens === null && n === null) return null;
+  return n === null ? { tokens } : { n, tokens: tokens === null ? 0 : tokens };
+}
+
+// The listing in the background: nothing waits for it and nothing it does reaches the step (it catches everything itself).
+async function prefixListingLater($, e, result) {
+  try {
+    await bounded($, prefixListing($, e, result), LOG_MS * 3);
+  } catch (err) {
+    // the listing only
+  }
+}
+
+async function prefixListing($, e, result) {
+  if (!e || (typeof e.agentId === 'string' && e.agentId !== '')) return;
+  const cfg = st.cfg;
+  if (!cfg || !leversOn(cfg)) return;
+  const u = result && result.usage && typeof result.usage === 'object' ? usageOf(result.usage) : null;
+  if (!u || !(ctxOf(u) > 0)) return;
+  if (!lastSessionId) await bounded($, sessionId($), LOG_MS);
+  const sid = shortId(lastSessionId);
+  if (!sid || st.listing.sid === sid) return;
+  st.listing.sid = sid; // once per session, whatever the read does
+  let r;
+  try {
+    r = await bounded($, $.session.usage({ breakdown: 'summary' }), LOG_MS);
+  } catch (err) {
+    return;
+  }
+  const b = r && r !== TIMED_OUT && typeof r === 'object' && r.context && typeof r.context === 'object' && r.context.breakdown && typeof r.context.breakdown === 'object' ? r.context.breakdown : null;
+  if (!b) return;
+  const fields = {};
+  for (const k of LISTING_SECTIONS) {
+    const s = listingSection(b[k]);
+    if (s) fields[k] = s;
+  }
+  const by = b.messageBreakdown && typeof b.messageBreakdown === 'object' && b.messageBreakdown.attachmentsByType && typeof b.messageBreakdown.attachmentsByType === 'object' ? b.messageBreakdown.attachmentsByType : null;
+  if (by) {
+    const att = {};
+    let other = 0;
+    for (const [type, v] of Object.entries(by).slice(0, 200)) {
+      const t = listingNum(v);
+      if (t === null) continue;
+      if (LISTING_TYPES.has(type)) att[type] = (att[type] || 0) + t;
+      else other += t;
+    }
+    if (other > 0) att.other = other;
+    fields.attachments = att;
+  }
+  const total = listingNum(b.totalTokens);
+  if (total !== null) fields.total = total;
+  fields.ctx = ctxOf(u);
+  if (!Object.keys(fields).length) return;
+  st.life.events.push(event(lastSessionId, null, null, 'prefix', 'listing', fields));
+  void bounded($, lifeFlushEvents($, st), AFTER_MS);
 }
 
 // turn.step after-phase (bounded by the caller): the request's cost into the session sum; for a main request, the resolution of a
@@ -7990,6 +8533,7 @@ async function hintAfterStep($, e, result) {
     H.figure = 0;
     H.seen = null;
     H.statusId = null;
+    H.firstCtx = null;
     H.skipped.clear();
     H.settled.clear();
   }
@@ -8001,6 +8545,7 @@ async function hintAfterStep($, e, result) {
   if (typeof usd === 'number' && Number.isFinite(usd)) H.sumUsd += usd;
   if (typeof e.agentId === 'string' && e.agentId !== '') return;
   const prompt = ctxOf(u);
+  if (H.firstCtx === null && prompt > 0 && !H.resumed) H.firstCtx = prompt;
   const step = pricing ? pricing.step : null;
   const above = !!step && prompt > step.lo;
   // each pending hint resolves by its own rule (review F6)
@@ -8022,8 +8567,134 @@ async function hintAfterStep($, e, result) {
   if (!key) return;
   H.figure += hints.requestExtra(u, pricing);
   H.seen = { key, step };
-  const text = hints.priceStepText({ modelId: key, step, figureUsd: H.figure });
-  await hintTryShow($, 'price-step', H.figure, text, { key: clip(key, 60), lo: step.lo, factor: Number(step.factor.toFixed(1)), source: step.source });
+  // the ratio named is the INPUT price's (the long input price over the card's base input price), the one the text says
+  const ratio = hints.inputRatio(pricing);
+  const text = hints.priceStepText({ modelId: key, step, figureUsd: H.figure, inputRatio: ratio });
+  await hintTryShow($, 'price-step', H.figure, text, { key: clip(key, 60), lo: step.lo, fields: { aboveTokens: step.lo, factor: Number((ratio || step.factor).toFixed(1)), source: step.source } });
+}
+
+// ---- 0.5.0 WP7 W7: the `cold-return` line. When a main turn ends, a timer (beside the keep-alive timers, never one of them) is set
+// for the cache's last touch + its lifetime + the lapse slack (a ping that renewed or re-wrote the cache moves it). If it fires with the
+// person not back, no compaction seen or under way, and the budget reached by (continuing - compacting first), ONE status line says
+// what the next message is estimated to cost (writing the context again) and what compacting first or a new task would cost. A status line only: no request, no token,
+// no message to a model, no ping of its own. Cancelled by a prompt or typing, a request, a compaction, `session.end`. Once per
+// session; the framework's rules (interactive only, not `safe`, `hints.off`, sleep, ignore) are the ones of `price-step`.
+// The line waits the plugin's own lapse slack (its other lapse tests say a cache is gone when idle > lifetime + slack) and 1 ms past
+// the cache's end, so "has expired" is true when it is shown (the keep-alive's own timing is not touched).
+const COLD_LINE_LATE_MS = ka.TTL_SLACK_MS + 1;
+
+// When the line counts the cache as last touched: keep-alive's own touch (the last request, or a ping that read it) or a ping that
+// was answered and wrote the cache again (a miss still re-wrote it). For the line only: what keep-alive decides is not changed.
+function coldTouchAt(idle) {
+  let t = ka.touchAt(idle);
+  for (const p of Array.isArray(idle && idle.pings) ? idle.pings : []) {
+    if (p && p.usage === true && typeof p.cw === 'number' && p.cw > 0 && typeof p.at === 'number' && (t === null || p.at > t)) t = p.at;
+  }
+  return t;
+}
+
+// A real compaction of the main loop was seen for this idle period (the cache is the summary's).
+const coldCompacted = (idle) => !!idle && st.coldLine.compactedKey === idle.key;
+function coldLineCancel() {
+  const C = st.coldLine;
+  const t = C.timer;
+  C.timer = null;
+  C.key = null;
+  C.gen += 1; // a show already under way (waiting for the state file) is for the period that was cancelled
+  try {
+    if (t && typeof t.cancel === 'function') t.cancel();
+  } catch (err) {
+    // a timer that cannot be cancelled fires into a check that says no (the idle period is gone)
+  }
+}
+
+// The prices and the text of the line for an idle period: `{ key, cost, text }`, or null with no card key, no price table, or no
+// usable price for the model (never a $0 figure).
+function coldFacts(idle) {
+  const cfg = st.cfg;
+  const prices = cfg && cfg.stats ? cfg.stats.pricesPerMTok : null;
+  const key = mc.cardKey(idle.model);
+  if (!key || !prices) return null;
+  const cost = hints.coldReturnCost({ model: idle.model, ctx: idle.ctx, ttl: idle.ttl, prices, startCtx: st.hints.firstCtx });
+  if (!cost) return null;
+  return { key, cost, text: hints.coldReturnText({ modelId: key, ctx: idle.ctx, ...cost }) };
+}
+
+// Sets the timer for the idle period at its cache's end (+ 5 s); false when no line can come of this period.
+function coldLineSchedule($, idle) {
+  const life = hints.cacheLifeMs(idle.ttl);
+  const touch = coldTouchAt(idle);
+  if (life === null || touch === null) return false;
+  const C = st.coldLine;
+  C.timer = null;
+  const delay = Math.max(KA_MIN_DELAY_MS, touch + life + COLD_LINE_LATE_MS - clock());
+  let t = null;
+  try {
+    t = $.clock.after(delay, () => coldLineFire($, idle.key));
+  } catch (err) {
+    t = null;
+  }
+  if (!t || typeof t !== 'object' || typeof t.cancel !== 'function') return false;
+  C.timer = t;
+  C.key = idle.key;
+  return true;
+}
+
+// A main turn ended (its idle period is in `st.ka.idles`): arm the line's timer where a line could still come of it.
+function coldLineArm($) {
+  try {
+    coldLineCancel();
+    const H = st.hints;
+    const cfg = st.cfg;
+    if (!hintsActive(cfg) || H.settled.has('cold-return')) return;
+    const conf = hints.hintConfig(cfg);
+    if (conf.off.includes('cold-return')) {
+      hintSkip($, 'cold-return', 'off-for-id');
+      return;
+    }
+    const idle = st.ka.idles.get('main');
+    if (!idle || coldCompacted(idle) || hints.cacheLifeMs(idle.ttl) === null) return;
+    const f = coldFacts(idle);
+    if (!f) return;
+    // a line that cannot reach the budget (no compact-first estimate below continuing, a small figure) arms nothing and logs nothing:
+    // most sessions never lapse their cache, and an event per turn end would say nothing about the person
+    const pre = hints.mayShow({ id: 'cold-return', figureUsd: f.cost.figureUsd, sessionUsd: hintSessionUsd(), state: hints.emptyHintState(), sessionId: shortId(lastSessionId), now: clock(), conf, ctx: { interactive: true, safe: false } });
+    if (!pre.ok) return;
+    coldLineSchedule($, idle);
+  } catch (err) {
+    // the line only
+  }
+}
+
+async function coldLineFire($, key) {
+  if (await supersededLoad($)) return;
+  try {
+    const C = st.coldLine;
+    if (C.key !== key) return;
+    C.timer = null;
+    C.key = null;
+    const idle = st.ka.idles.get('main');
+    if (!idle || idle.key !== key || st.ka.turnOpen || C.compacting > 0 || coldCompacted(idle)) return;
+    if (!hintsActive(st.cfg) || st.hints.settled.has('cold-return')) return;
+    const life = hints.cacheLifeMs(idle.ttl);
+    const touch = coldTouchAt(idle);
+    if (life === null || touch === null) return;
+    const due = touch + life + COLD_LINE_LATE_MS;
+    if (clock() < due) {
+      // a ping renewed the cache since the timer was set: the cache has not lapsed; the timer moves
+      coldLineSchedule($, idle);
+      return;
+    }
+    const f = coldFacts(idle);
+    // the show awaits (the state file, then the UI): the person's return or a turn that began meanwhile ends it before the UI call
+    // (the person-back marker is kept and checked; a cancel of the line, as a compaction's start makes, also ends the show: `gen`)
+    const personAt = st.ka.personAt;
+    const gen = C.gen;
+    const stillIdle = () => st.ka.personAt === personAt && C.gen === gen && !st.ka.turnOpen && st.ka.idles.get('main') === idle;
+    await hintTryShow($, 'cold-return', f ? f.cost.figureUsd : null, f ? f.text : null, { key: f ? clip(f.key, 60) : null, lo: null, fields: { ctx: idle.ctx, ttl: idle.ttl }, stillDue: stillIdle });
+  } catch (err) {
+    // the line only: nothing is shown
+  }
 }
 
 // Test seams.

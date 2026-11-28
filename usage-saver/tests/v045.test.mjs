@@ -469,7 +469,7 @@ test('FA4 + FS8: "no teammate 5m write logged" is ok only after a 0.4.4+ mod rep
     const hbAt = (version, ageMs) => write(path.join(data, 'state', 'mod-pid-777.json'), JSON.stringify({ heartbeat: 1, pid: '777', session: 'sess-z', atMs: Date.now() - ageMs, modVersion: version, model: 'claude-fable-5-2' }));
     let r = rowOf(run({}, user()));
     assert.equal(r.level, 'note');
-    assert.match(r.detail, /no 0\.4\.4 \(or later\) mod has reported in the last 7 days .*the check starts after sessions restart/);
+    assert.match(r.detail, /no recent session of this plugin has reported in the last 7 days .*the check starts after sessions restart/);
     hbAt('0.4.3', 3600000);
     assert.equal(rowOf(run({}, user())).level, 'note', 'only a 0.4.3 mod ran');
     hbAt('0.4.5', 8 * 86400000);
@@ -574,7 +574,7 @@ test('FS7: `profile show` says the spill threshold of the base cell (STANDARD 80
     const data = path.join(base, 'data');
     write(path.join(data, 'config.json'), JSON.stringify({ version: 2 }));
     const out = profileCli(base, data, ['show']).stdout;
-    assert.match(out, /C3 spill: {3}on \(> 8000 chars in the base cell;/);
+    assert.match(out, /spill: {3}on \(> 8000 chars in the base cell;/);
     assert.match(out, /shape\.bash\.minChars\s+8000/);
   } finally {
     rm(base);

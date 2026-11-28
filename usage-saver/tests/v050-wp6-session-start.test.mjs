@@ -76,11 +76,11 @@ test('the set calls come in SET_ORDER; the decisions stay in SWITCHES order', as
   assert.equal(n2[0], TTL, n2.join());
 });
 
-test('SET_ORDER holds exactly the seven switch names, each once, window first and TTL second', () => {
-  assert.equal(lc.SET_ORDER.length, 7);
+test('SET_ORDER holds exactly the nine switch names, each once, window first, the main lifetime second and the helper TTL third', () => {
+  assert.equal(lc.SET_ORDER.length, 9);
   assert.deepEqual([...lc.SET_ORDER].sort(), [...lc.SWITCH_NAMES].sort());
-  assert.equal(new Set(lc.SET_ORDER).size, 7);
-  assert.deepEqual(lc.SET_ORDER.slice(0, 2), [WINDOW, TTL]);
+  assert.equal(new Set(lc.SET_ORDER).size, 9);
+  assert.deepEqual(lc.SET_ORDER.slice(0, 3), [WINDOW, 'CLAUDE_CODE_PROMPT_CACHE_TTL', TTL]);
   assert.ok(Object.isFrozen(lc.SET_ORDER));
 });
 

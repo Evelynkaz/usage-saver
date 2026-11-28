@@ -23,27 +23,17 @@ import { priceFor } from '../lib/telemetry.mjs';
 import { normalizeModelId, seedWindow } from '../lib/policy.mjs';
 import { cardFacts } from '../lib/modelcard.mjs';
 import { clip } from '../lib/core.mjs';
+import * as batch from '../lib/batch.mjs';
+import { SUMMARY_IN, SUMMARY_DEAR, SUMMARY_FIT_REAL, SUMMARY_FIT_MIXED, SUMMARY_CENTRAL, SUMMARY_CHEAP, SUMMARY_DEAR_END, REAL_BOUNDARIES, summaryOutAt } from '../lib/summary.mjs';
 
 export const ENGINE_MARGIN = 33000; // the engine compacts at window - 33k (lib/compact.mjs STUB.firingOffset)
 // The last fallback of a loop's window, only where nothing was observed (a card) or stated (the shipped table): the window
 // Claude Code assumes for an id it has no window for. Named "assumed" wherever it is printed.
 export const DEFAULT_WINDOW = 1000000;
 // A native summary request sends the context (read from the cache) plus about 7,300 uncached input tokens and writes the
-// summary. Its size was fitted offline on 317 compaction boundaries: 127 real ones (long sessions) and 190 synthetic test
-// runs (small contexts, small summaries). The CENTRAL uses the fit on the 127 real boundaries alone, at 2.64 characters per
-// token, times 2 for thinking tokens (a thinking-heavy model bills them as output). The cheap end of the range is the fit on
-// all 317 (it mixes in the synthetic runs) at 3.0 characters per token with no thinking: it agrees with a live measurement
-// on a model at a medium effort level. The dear end is 19,250 output tokens at any size (one billed figure of a real
-// compaction on a thinking-heavy session). Characters = a x pre^b.
-export const SUMMARY_IN = 7300;
-const REAL_BOUNDARIES = 127; // the real compaction boundaries the central fit rests on
-const SUMMARY_DEAR = 19250; // the dear end of the range, output tokens at any size
-export const SUMMARY_FIT_REAL = Object.freeze({ a: 160.292, b: 0.369 });
-export const SUMMARY_FIT_MIXED = Object.freeze({ a: 9.701, b: 0.572 });
-export function summaryOutAt(pre, P) {
-  if (Number.isFinite(P.summaryFixed)) return P.summaryFixed;
-  return Math.round(((P.sumFit.a * Math.pow(Math.max(0, pre), P.sumFit.b)) / P.sumCpt) * P.sumThink);
-}
+// summary. The size model (the central fit, the two ends of the range) lives in lib/summary.mjs, so the advice rows and this
+// replay use the one function; it is re-exported here under its old names.
+export { SUMMARY_IN, SUMMARY_FIT_REAL, SUMMARY_FIT_MIXED, summaryOutAt };
 // a number with at least one decimal ("3.0", "2.64"): every chars-per-token the text prints
 const dec = (x) => (Number.isInteger(x) ? x.toFixed(1) : String(x));
 export const STUB_REREAD_USD = 0.23; // extra growth in the requests after a stub (the long-session replay; inference)
@@ -54,10 +44,10 @@ export const RATIO_DEFAULT = 0.96; // API context / Claude Code's estimate when 
 export const CALIBRATION_MAX = 3;
 
 // The central parameters and the grid (CENTRAL, variants()).
-export const CENTRAL = Object.freeze({ f: 0.25, theta: 0.45, K: Object.freeze({ teammate: 50000, main: 52000, subagent: 27000 }), sumFit: SUMMARY_FIT_REAL, sumCpt: 2.64, sumThink: 2, summaryFixed: null, multOn: 1.67, multOff: 1.2, cpt: 2.24, cptConn: 3.0, rho: 0.75, psi: 0.5 });
+export const CENTRAL = Object.freeze({ f: 0.25, theta: 0.45, K: Object.freeze({ teammate: 50000, main: 52000, subagent: 27000 }), ...SUMMARY_CENTRAL, multOn: 1.67, multOff: 1.2, cpt: 2.24, cptConn: 3.0, rho: 0.75, psi: 0.5 });
 export function grid() {
   const out = [];
-  for (const f of [0.2, 0.33]) for (const K of [30000, 80000]) for (const so of [{ sumFit: SUMMARY_FIT_MIXED, sumCpt: 3.0, sumThink: 1 }, { summaryFixed: SUMMARY_DEAR }]) for (const multOff of [1.0, 1.4]) for (const cpt of [2.24, 3.5]) for (const rho of [0.5, 1.0]) for (const psi of [0, 1]) out.push({ ...CENTRAL, f, K: { ...CENTRAL.K, teammate: K }, ...so, multOff, cpt, rho, psi });
+  for (const f of [0.2, 0.33]) for (const K of [30000, 80000]) for (const so of [SUMMARY_CHEAP, SUMMARY_DEAR_END]) for (const multOff of [1.0, 1.4]) for (const cpt of [2.24, 3.5]) for (const rho of [0.5, 1.0]) for (const psi of [0, 1]) out.push({ ...CENTRAL, f, K: { ...CENTRAL.K, teammate: K }, ...so, multOff, cpt, rho, psi });
   return out;
 }
 
@@ -82,7 +72,7 @@ const STUB_INTENT = new Set(['stub', 'restub', 'cold-stub', 'precompute-skip', '
 // the shipped `models` table (a user entry replaces the seed entry whole and would lose its window), `cards` the data
 // folder's cards (their observed window comes first). A request whose model has no price is in no figure: it is counted by
 // key (`unpricedKeys`), never priced at a guess. `offWindow`: the user's `--off-window` (null: each loop's own window).
-export function inputsFrom({ requests, events = [], prices, models = null, shipped = null, cards = [], kinds = new Map(), compactions = [], leverRows = [], pings = [], hiddenUsd = null, offWindow = null }) {
+export function inputsFrom({ requests, events = [], prices, models = null, shipped = null, cards = [], kinds = new Map(), compactions = [], leverRows = [], pings = [], hiddenUsd = null, offWindow = null, limits = [], runs = [], sidOf = null, projects = null }) {
   const by = new Map();
   let unpriced = 0;
   const unpricedBy = new Map();
@@ -106,11 +96,42 @@ export function inputsFrom({ requests, events = [], prices, models = null, shipp
   // 0.4.6 fix 1 (review RS F2): a window the plugin respected (lifecycle/respected-user-value: the user's own) is the
   // window of both worlds; one inherited from a process this plugin set is the plugin's.
   const windowOn = new Map();
+  const stepGuarded = new Set(); // 0.5.0: sessions whose window the step guard chose (inside the `window` row, not a row of its own)
   const windowUser = new Map();
   // 0.5.0 (WP3 D7): the window Claude Code itself had at the start, logged when the plugin set none (`windowSeen`,
   // lifecycle applied / skip): a number from 100000 to 1000000 only.
   const windowSeen = new Map();
   let waits = 0;
+  // 0.5.0 `ttl.main`: the main-conversation lifetime the plugin put in force per session (lifecycle/applied: set, re-set
+  // or kept by the plugin; a user's own value is not an applied one), and the sessions whose limits records show a
+  // subscription window (the account default there is 1 hour, else 5 minutes).
+  const mainTtlOn = new Map();
+  for (const e of events) {
+    if (e.component !== 'lifecycle' || e.action !== 'applied' || !e.switches) continue;
+    const v = e.switches.CLAUDE_CODE_PROMPT_CACHE_TTL;
+    const ours = ['set', 'reSet', 'kept'].some((k) => Array.isArray(e[k]) && e[k].includes('CLAUDE_CODE_PROMPT_CACHE_TTL'));
+    if (ours && (v === '5m' || v === '1h')) mainTtlOn.set(e.session || '-', v);
+  }
+  // 0.5.0 `prefix.skillChars` (I6): the skill listing of request 1 (`prefix/listing`, `attachments.skill_listing`, tokens) of the
+  // sessions that ran with the cap this plugin set, against the median of the user's own sessions without it; none of those
+  // sessions: not measured (the lever is 0). The difference is added back to the prefix of the capped sessions' main loops in
+  // the no-plugin replay.
+  // The baseline leaves out the sessions where the variable was the user's own (the plugin respected it: its listing is not a
+  // listing without a budget). The difference keeps its sign: a value above Claude Code's default makes the listing LONGER, and
+  // that shows as a cost (a negative saving), not as 0.
+  const capOn = new Set();
+  const capUser = new Set();
+  const listingBy = new Map();
+  for (const e of events) {
+    if (e.component === 'lifecycle' && e.action === 'respected-user-value' && e.name === 'SLASH_COMMAND_TOOL_CHAR_BUDGET') capUser.add(e.session || '-');
+    if (e.component === 'prefix' && e.action === 'listing' && e.attachments && Number.isFinite(e.attachments.skill_listing) && !listingBy.has(e.session || '-')) listingBy.set(e.session || '-', e.attachments.skill_listing);
+    if (e.component === 'lifecycle' && e.action === 'applied' && e.switches && e.switches.SLASH_COMMAND_TOOL_CHAR_BUDGET !== undefined && ['set', 'reSet', 'kept'].some((k) => Array.isArray(e[k]) && e[k].includes('SLASH_COMMAND_TOOL_CHAR_BUDGET'))) capOn.add(e.session || '-');
+  }
+  const listingBase = [...listingBy].filter(([s]) => !capOn.has(s) && !capUser.has(s)).map(([, n]) => n);
+  const listingMedian = listingBase.length ? median(listingBase) : null;
+  const listingDelta = new Map();
+  for (const s of capOn) if (listingMedian !== null && listingBy.has(s)) listingDelta.set(s, Math.round(listingMedian - listingBy.get(s)));
+  const subscription = new Set((Array.isArray(limits) ? limits : []).filter((r) => r && Array.isArray(r.rate) && r.rate.length).map((r) => r.session || '-'));
   for (const e of events) {
     if (e.component === 'compaction' && (e.action === 'skip-after-tool-round' || e.action === 'cut-after-reply')) waits++;
     if (e.component !== 'lifecycle') continue;
@@ -120,7 +141,10 @@ export function inputsFrom({ requests, events = [], prices, models = null, shipp
     }
     if (e.action === 'applied' && e.switches) {
       const w = Number(e.switches.CLAUDE_CODE_AUTO_COMPACT_WINDOW);
-      if (Number.isInteger(w) && w >= 100000) windowOn.set(e.session || '-', w);
+      if (Number.isInteger(w) && w >= 100000) {
+        windowOn.set(e.session || '-', w);
+        if (e.stepGuard === true) stepGuarded.add(e.session || '-');
+      }
     } else if ((e.action === 'respected-user-value' || e.action === 'inherited') && e.name === 'CLAUDE_CODE_AUTO_COMPACT_WINDOW') {
       const w = Number(e.value);
       if (!(Number.isInteger(w) && w >= 100000)) continue;
@@ -167,6 +191,8 @@ export function inputsFrom({ requests, events = [], prices, models = null, shipp
     const myComp = compactions.filter((x) => (x.session || '-') === session && (x.agent || 'main') === agent);
     const stubs = myComp.filter((x) => x.type === 'stub' || x.type === 're-stub').length;
     const intent = comps.filter(mine).some((e) => STUB_INTENT.has(e.action));
+    // 0.5.0 (W6, B1): the plugin's one-round wait acted in this loop (it held a compaction back one round)
+    const waited = comps.filter(mine).some((e) => e.action === 'skip-after-tool-round' || e.action === 'cut-after-reply');
     const firstAfter = rows.find((x) => x.post);
     const sysPrefix = firstAfter && firstAfter.cr > 0 ? firstAfter.cr : rows[0].cr > 0 ? rows[0].cr : 5500;
     // The keep-alive bridged a gap over the TTL that then read its cache (a ping of this loop inside the gap).
@@ -187,7 +213,61 @@ export function inputsFrom({ requests, events = [], prices, models = null, shipp
     const model = list[0].r.model;
     const key = normalizeModelId(model) || String(model);
     const win = windowOf(key, rows.reduce((m, x) => Math.max(m, x.ctx), 0), modelTable, shipped, cardByKey.get(key));
-    loops.push({ key: k, session, agent, kind, klass: kindClass(kind), model: key, cards: cardsFor(model, prices), window: win.window, windowFrom: win.from, windowWhy: win.why || null, rows, ratio: ratios.length ? ratios.reduce((a, b) => a + b, 0) / ratios.length : null, sysPrefix, stubAllowed: stubs > 0 || intent, stubs, bridged, kept: keptEv, readBack, dietTokens, connChars, noteTs });
+    loops.push({ key: k, session, agent, kind, klass: kindClass(kind), model: key, cards: cardsFor(model, prices), window: win.window, windowFrom: win.from, windowWhy: win.why || null, rows, ratio: ratios.length ? ratios.reduce((a, b) => a + b, 0) / ratios.length : null, sysPrefix, stubAllowed: stubs > 0 || intent, waited, stubs, bridged, kept: keptEv, readBack, dietTokens, connChars, noteTs, mainTtl: agent === 'main' && mainTtlOn.has(session) ? mainTtlOn.get(session) : null, defaultTtl: subscription.has(session) ? '1h' : '5m', listingTokens: agent === 'main' && listingDelta.has(session) ? listingDelta.get(session) : 0, listingCapped: agent === 'main' && capOn.has(session), listingBaselined: agent === 'main' && capOn.has(session) && listingDelta.has(session) });
+  }
+  // 0.5.0 `ttl.main` (I6): the first request of a run that applied the lifetime. Each session is replayed on its own and
+  // its first request is a fresh write in both worlds, so a run that would have READ the previous run's cache at the
+  // account's default lifetime is not priced unless the record of earlier headless runs links the two (same folder hash and
+  // model, the earlier one ended within the default lifetime before this one started). Then the smaller of the two runs'
+  // first prompts, less what the real first request already read, is priced as a cache read in the no-plugin world
+  // (`firstRead`, tokens); `mainTtlLinked`: the run has an earlier run in the record; without one (or without the record,
+  // or the id hash) the figure is "at most".
+  {
+    const entries = (Array.isArray(runs) ? runs : []).map(batch.cleanEntry).filter(Boolean);
+    const firstCtx = new Map();
+    for (const L of loops) if (L.agent === 'main' && !firstCtx.has(L.session)) firstCtx.set(L.session, L.rows[0].ctx);
+    const bySid = new Map();
+    if (typeof sidOf === 'function') for (const s of firstCtx.keys()) bySid.set(sidOf(s), s);
+    // Last notes round F-a: the record keeps entries for about an hour, so a later report links first from the sessions it
+    // selected itself (`projects`: session -> the project's salted hash; main-headless, same model, same project hash; the
+    // earlier session's last request before this one's first), and uses the record only where those do not link.
+    const mainOf = new Map();
+    for (const L of loops) if (L.agent === 'main' && !mainOf.has(L.session)) mainOf.set(L.session, L);
+    for (const L of loops) {
+      if (!L.mainTtl || L.agent !== 'main') continue;
+      L.firstRead = 0;
+      L.linked = false;
+      const lifeMs = L.defaultTtl === '1h' ? 3600000 : 300000;
+      const sharedWith = (firstOfPrev) => {
+        const shared = Math.min(L.rows[0].ctx, firstOfPrev === undefined ? L.rows[0].ctx : firstOfPrev);
+        L.firstRead = Math.max(0, shared - L.rows[0].cr);
+      };
+      const proj = projects instanceof Map ? projects.get(L.session) : undefined;
+      const startMs = Math.round(L.rows[0].t * 1000);
+      let sel = null;
+      if (typeof proj === 'string' && L.kind === 'main-headless') {
+        for (const [s, M] of mainOf) {
+          if (s === L.session || M.kind !== 'main-headless' || M.model !== L.model || projects.get(s) !== proj) continue;
+          const lastMs = Math.round(M.rows[M.rows.length - 1].t * 1000);
+          if (lastMs <= startMs && (sel === null || lastMs > sel.lastMs)) sel = { session: s, lastMs };
+        }
+      }
+      if (sel) {
+        L.linked = true;
+        if (startMs - sel.lastMs <= lifeMs) sharedWith(firstCtx.get(sel.session));
+        continue;
+      }
+      if (typeof sidOf !== 'function') continue;
+      const e = entries.find((x) => x.sid === sidOf(L.session));
+      if (!e) continue;
+      const end = (x) => (x.endAt === null ? x.lastAt : x.endAt);
+      const prev = entries.filter((x) => x.sid !== e.sid && x.p === e.p && x.m === e.m && end(x) <= e.start).sort((a, b) => end(b) - end(a))[0];
+      if (!prev) continue;
+      L.linked = true;
+      if (e.start - end(prev) > lifeMs) continue;
+      const ps = bySid.get(prev.sid);
+      sharedWith(ps !== undefined && firstCtx.has(ps) ? firstCtx.get(ps) : undefined);
+    }
   }
   const ratioDefault = allRatios.length ? allRatios.reduce((a, b) => a + b, 0) / allRatios.length : RATIO_DEFAULT;
   for (const L of loops) if (L.ratio === null) L.ratio = ratioDefault;
@@ -228,7 +308,7 @@ export function inputsFrom({ requests, events = [], prices, models = null, shipp
     if (!windowsByModel.some((x) => x.model === L.model && x.window === L.window && x.from === from)) windowsByModel.push({ model: L.model, window: L.window, from, ...(L.windowWhy ? { why: L.windowWhy } : {}) });
   }
   const windowsAssumed = [...new Set(windowsByModel.filter((x) => x.from === 'assumed').map((x) => x.model))];
-  return { loops, measured, measuredBy, windows, waits, unpriced, unpricedKeys, windowsByModel, windowsAssumed, hiddenUsd, ratioDefault, pluginWindow: loops.some((L) => windowOn.has(L.session)) };
+  return { loops, measured, measuredBy, windows, waits, unpriced, unpricedKeys, windowsByModel, windowsAssumed, hiddenUsd, ratioDefault, pluginWindow: loops.some((L) => windowOn.has(L.session)), stepGuarded, listingCapped: new Set(loops.filter((L) => L.listingCapped).map((L) => L.session)).size, listingMeasured: new Set(loops.filter((L) => L.listingTokens !== 0).map((L) => L.session)).size, listingBaselined: new Set(loops.filter((L) => L.listingBaselined).map((L) => L.session)).size };
 }
 
 // The price cards of a loop's model from the effective table: the base card (no prompt size), and the long card with the
@@ -284,8 +364,10 @@ export function simulate(L, F, mode, P, o = {}) {
   // model's step, for every component of that request).
   let ctx = rows[0].ctx + add;
   const p0 = cardAt(L, ctx);
-  C.cr += ((rows[0].cr + (rows[0].cr ? add : 0)) * p0.cacheRead) / 1e6;
-  C.fresh += ((rows[0].cw + (rows[0].cr ? 0 : add)) * wp(rows[0], p0)) / 1e6;
+  // 0.5.0 `ttl.main`: a prompt this run would have read from the previous run's cache (`o.firstRead`, never more than it wrote)
+  const shareRead = Math.min(Math.max(0, o.firstRead || 0), rows[0].cw);
+  C.cr += ((rows[0].cr + (rows[0].cr ? add : 0) + shareRead) * p0.cacheRead) / 1e6;
+  C.fresh += ((rows[0].cw - shareRead + (rows[0].cr ? 0 : add)) * wp(rows[0], p0)) / 1e6;
   C.out += ((rows[0].out - rows[0].think) * p0.output) / 1e6;
   C.think += (rows[0].think * p0.output) / 1e6;
   let Pprev = sysA;
@@ -339,7 +421,7 @@ export function simulate(L, F, mode, P, o = {}) {
 
 // A scenario over every loop (scen): `window` 'on' | 'off'; mode 'stub' (where the plugin stubbed) |
 // 'native'; switches for the levers; with the measured adjustments the replay cannot see.
-export function scenario(input, P, { window = 'on', mode = 'stub', spill = true, diet = true, keepalive = true, rules = true, mult = null, ttlForce = null } = {}) {
+export function scenario(input, P, { window = 'on', mode = 'stub', spill = true, diet = true, keepalive = true, rules = true, mult = null, ttlForce = null, mainTtl = 'on', listing = true, share = true } = {}) {
   let usd = 0;
   const parts = { nStub: 0, nNative: 0, nLapse: 0, summary: 0, cmp: 0, lapse: 0 };
   for (const L of input.loops) {
@@ -347,12 +429,18 @@ export function scenario(input, P, { window = 'on', mode = 'stub', spill = true,
     const W = window === 'on' ? L.winOn : L.winOff;
     const F = (W - ENGINE_MARGIN) * L.ratio;
     // A loop whose window is the same in both worlds (a 200K model under a larger session window: capped) has no window lever:
-    // it compacts the same way in both, so the with-plugin world is not charged the larger summary multiplier either.
-    const o = { mult: mult === null ? (L.winOn === L.winOff ? P.multOff : P.multOn) : mult, ttlForce };
+    // it compacts the same way in both, so the with-plugin world is not charged the larger summary multiplier either, unless the
+    // plugin's one-round wait acted in that loop (0.5.0 W6: the wait is the plugin's own doing, in the with-plugin world only).
+    // 0.5.0 `ttl.main` 'off': the main requests of a session that ran at the lifetime the plugin set are priced at the
+    // account's default (1h where the session's limits show a subscription window, else 5m), their lapses judged again
+    // (and the prompt it shares with the previous run's cache, `L.firstRead`, priced as a read: `share` false leaves it out, the "nothing shared" end of the range)
+    const o = { mult: mult === null ? (L.winOn === L.winOff && !L.waited ? P.multOff : P.multOn) : mult, ttlForce: mainTtl === 'off' && L.mainTtl ? L.defaultTtl : ttlForce };
+    if (mainTtl === 'off' && share && L.mainTtl && L.firstRead > 0) o.firstRead = L.firstRead;
     // Without spill / outline the kept-out tokens are back in the context, and the read-backs (which the plugin's
     // saved files caused) are not there (0.4.6 fix 1, RS F1: they were counted in the deltas as well).
     if (!spill) o.kept = [...L.kept.map((x) => ({ t: x.t, tokens: x.chars / P.cpt })), ...(L.readBack || []).map((x) => ({ t: x.t, tokens: -x.chars / P.cpt }))].sort((a, b) => a.t - b.t);
     if (!diet) o.addPrefix = L.dietTokens + Math.round(L.connChars / P.cptConn);
+    if (!listing && L.listingTokens) o.addPrefix = (o.addPrefix || 0) + L.listingTokens;
     if (keepalive) o.bridged = L.bridged;
     const C = simulate(L, F, mode, P, o);
     usd += C.usd;
@@ -389,7 +477,7 @@ export function notesEstimate(input) {
 // (positive: the lever saved that much; negative: it cost that much).
 export function evaluate(input, P) {
   const on = scenario(input, P);
-  const off = scenario(input, P, { window: 'off', mode: 'native', spill: false, diet: false, keepalive: false, rules: false, mult: P.multOff });
+  const off = scenario(input, P, { window: 'off', mode: 'native', spill: false, diet: false, keepalive: false, rules: false, mult: P.multOff, mainTtl: 'off', listing: false });
   const drop = (o) => scenario(input, P, o).usd - on.usd;
   return {
     on: on.usd,
@@ -403,6 +491,10 @@ export function evaluate(input, P) {
       spillOutline: drop({ spill: false }),
       keepalive: drop({ keepalive: false }),
       rules: drop({ rules: false }),
+      mainTtl: drop({ mainTtl: 'off' }),
+      listing: drop({ listing: false }),
+      // the "nothing shared" end of the main TTL range (not a lever of its own; folded into `mainTtl`'s range, then removed)
+      mainTtlBare: input.loops.some((L) => L.firstRead > 0) ? drop({ mainTtl: 'off', share: false }) : drop({ mainTtl: 'off' }),
     },
     parts: { on: on.parts, off: off.parts },
   };
@@ -421,7 +513,7 @@ export function sessionCalibrations(input, bySession) {
     const b = bySession.get(s);
     const sub = { ...input, loops: input.loops.filter((L) => L.session === s), measured: input.measuredBy.get(s) };
     const sc = scenario(sub, CENTRAL);
-    const billed = b && b.hiddenUsd === null ? sc.usd - sc.parts.summary : sc.usd;
+    const billed = b && b.hiddenUsd === null ? sc.usd - sc.parts.summary - sub.measured.pings : sc.usd;
     const actual = b && Number.isFinite(b.actualUsd) ? b.actualUsd : null;
     out.push({ session: s, calibration: actual !== null && actual > 0 ? Math.round(((billed - actual) / actual) * 1000) / 10 : null });
   }
@@ -431,12 +523,32 @@ export function sessionCalibrations(input, bySession) {
 // The whole estimate: central, the grid's range, the per-lever estimates, the calibration against the bill.
 // 0.4.6 fix 2 (CO N3): with `bySession` the calibration is also per session; one session over CALIBRATION_MAX gives
 // "not estimated" (the whole selection can be within it while a session does not fit).
+// Q1: which way the part of the main TTL figure the record cannot see can move it, by the pair (the lifetime the knob applied,
+// the account's default), over the runs that cannot be linked to an earlier run: applied SHORTER than the default (5 minutes
+// against 1 hour): the unseen part can only be a loss (a saving is "at most", a cost "at least"); applied LONGER (1 hour against
+// 5 minutes): a possible unseen gain (a saving is "at least", a cost "at most"); a mix of both, or none: no direction.
+export function mainTtlDirOf(loops) {
+  const dirs = new Set();
+  for (const L of loops) if (L.mainTtl && !L.linked) dirs.add(L.mainTtl === '5m' && L.defaultTtl === '1h' ? 'shorter' : L.mainTtl === '1h' && L.defaultTtl === '5m' ? 'longer' : 'same');
+  dirs.delete('same');
+  return dirs.size === 1 ? [...dirs][0] : null;
+}
+// 'at most' / 'at least' / '' for a figure `central` by the direction; zero: neither word.
+export function mainTtlWord(central, dir) {
+  if (!(central > 0 || central < 0) || (dir !== 'shorter' && dir !== 'longer')) return '';
+  return (central > 0) === (dir === 'shorter') ? 'at most' : 'at least';
+}
 export function counterfactual(input, { actualUsd, transcriptUsd, pingsUsd, bySession } = {}) {
   if (!input.loops.length) return { estimate: true, error: 'no priced requests to replay', unpricedKeys: input.unpricedKeys || [] };
   const c = evaluate(input, CENTRAL);
   const g = grid().map((P) => evaluate(input, P));
   const levers = {};
-  for (const k of Object.keys(c.levers)) levers[k] = range(c.levers[k], g.map((x) => x.levers[k]));
+  for (const k of Object.keys(c.levers)) {
+    if (k === 'mainTtlBare') continue;
+    // the main TTL's range runs from "nothing shared with the previous run" to the central that prices the shared prompt as a read
+    if (k === 'mainTtl') levers[k] = range(c.levers[k], [c.levers.mainTtlBare, ...g.map((x) => x.levers[k]), ...g.map((x) => x.levers.mainTtlBare)]);
+    else levers[k] = range(c.levers[k], g.map((x) => x.levers[k]));
+  }
   levers.notes = (() => {
     const n = notesEstimate(input);
     return { central: r2(n.central), lo: r2(n.lo), hi: r2(n.hi), notes: n.notes };
@@ -451,7 +563,8 @@ export function counterfactual(input, { actualUsd, transcriptUsd, pingsUsd, bySe
   const pings = input.hiddenUsd !== null && Number.isFinite(pingsUsd) ? r2(pingsUsd) : null;
   const actual = { usd: r2(actualUsd ?? transcriptUsd ?? 0), transcriptUsd: transcriptUsd === undefined ? null : r2(transcriptUsd), hiddenUsd: input.hiddenUsd === null ? null : r2(input.hiddenUsd), ...(pings !== null ? { pingsUsd: pings } : {}), source: input.hiddenUsd === null ? 'transcripts' : pings !== null ? 'transcripts + hidden requests + keep-alive pings' : 'transcripts + hidden requests' };
   // Like with like: without the engine's counter the bill is the transcripts alone, which hold no summary request.
-  const onBilled = input.hiddenUsd === null ? c.on - c.parts.on.summary : c.on;
+  // (nor its keep-alive pings: no ping is in a transcript, while the replay with the plugin holds the measured ones)
+  const onBilled = input.hiddenUsd === null ? c.on - c.parts.on.summary - input.measured.pings : c.on;
   const calibration = actual.usd > 0 ? Math.round(((onBilled - actual.usd) / actual.usd) * 1000) / 10 : null;
   const pc = (x) => `${x > 0 ? '+' : ''}${x}%`;
   // 0.4.6 fix 1 (review RS F2): a replay that does not fit the bill gives no no-plugin estimate; fix 2 (CO N3): nor
@@ -474,10 +587,12 @@ export function counterfactual(input, { actualUsd, transcriptUsd, pingsUsd, bySe
   // The share of the printed figures (the raw ones when the printed no-plugin figure rounds to zero), and the range of
   // the per-set shares widened to hold it (the same clamp the dollar range gets).
   const pct = (x) => Math.round(x * 1000) / 10;
-  const share = notEstimated ? null : offR.central > 0 ? pct(savingC / offR.central) : c.off > 0 ? pct(c.saving / c.off) : null;
-  const shares = notEstimated ? [] : [...g.map((x) => x.saving / x.off), c.saving / c.off].filter(Number.isFinite).map(pct);
+  // A saving under half a cent has no share (a percentage of dollars that print as $0.00 reads as a result): null, and its range too.
+  const tiny = !notEstimated && Math.abs(savingC) < 0.005;
+  const share = notEstimated || tiny ? null : offR.central > 0 ? pct(savingC / offR.central) : c.off > 0 ? pct(c.saving / c.off) : null;
+  const shares = notEstimated || tiny ? [] : [...g.map((x) => x.saving / x.off), c.saving / c.off].filter(Number.isFinite).map(pct);
   if (share !== null) shares.push(share);
-  const shareRange = notEstimated ? null : shares.length ? [Math.min(...shares), Math.max(...shares)] : [0, 0];
+  const shareRange = notEstimated || tiny ? null : shares.length ? [Math.min(...shares), Math.max(...shares)] : [0, 0];
   const winList = (m) => [...new Set([...m.values()])].sort((a, b) => a - b);
   const pluginSessions = new Map(sessions.filter((x) => !input.windows.user || !input.windows.user.has(x)).map((x) => [x, input.windows.on.get(x)]));
   return {
@@ -492,6 +607,11 @@ export function counterfactual(input, { actualUsd, transcriptUsd, pingsUsd, bySe
     windowsAssumed: input.windowsAssumed || [],
     unpricedKeys: input.unpricedKeys || [],
     pluginWindow: input.pluginWindow,
+    listingCapped: input.listingCapped || 0,
+    listingMeasured: input.listingMeasured || 0,
+    // sessions with the cap that have a baseline (your own sessions without it): measured even where the difference is exactly 0
+    listingBaselined: input.listingBaselined || 0,
+    stepGuardSessions: input.stepGuarded ? sessions.filter((x) => input.stepGuarded.has(x) && !(input.windows.user && input.windows.user.has(x))).length : 0,
     // 0.4.6 fix 1 (RS F2, RS F5): the windows by where they came from (the plugin's; the user's, in both worlds).
     windowsPlugin: input.pluginWindow ? winList(pluginSessions) : [],
     windowsUser: input.windows.user ? winList(input.windows.user) : [],
@@ -512,21 +632,28 @@ export function counterfactual(input, { actualUsd, transcriptUsd, pingsUsd, bySe
     savingShare: share,
     savingShareRange: shareRange,
     levers: notEstimated ? null : levers,
-    counts: { loops: input.loops.length, requests: input.loops.reduce((n, L) => n + L.rows.length, 0), stubsOn: Math.round(c.parts.on.nStub), nativesOn: Math.round(c.parts.on.nNative), nativesOff: Math.round(c.parts.off.nNative), waits: input.waits || 0, unpriced: input.unpriced, gridPoints: g.length },
+    counts: { mainTtl: new Set(input.loops.filter((L) => L.mainTtl).map((L) => L.session)).size, loops: input.loops.length, requests: input.loops.reduce((n, L) => n + L.rows.length, 0), stubsOn: Math.round(c.parts.on.nStub), nativesOn: Math.round(c.parts.on.nNative), nativesOff: Math.round(c.parts.off.nNative), waits: input.waits || 0, unpriced: input.unpriced, gridPoints: g.length, ...(input.loops.some((L) => L.mainTtl) ? { mainTtlUnlinked: new Set(input.loops.filter((L) => L.mainTtl && !L.linked).map((L) => L.session)).size, mainTtlShared: new Set(input.loops.filter((L) => L.mainTtl && L.firstRead > 0).map((L) => L.session)).size, mainTtlDir: mainTtlDirOf(input.loops) } : {}) },
     measured: { trips: r2(input.measured.trips), rules: r2(input.measured.rules), pings: r2(input.measured.pings), stubs: input.measured.stubs },
     assumptions: [
       `no plugin: the window Claude Code had (seen at the session start), else ${input.windows.flag !== null && input.windows.flag !== undefined ? `your --off-window ${input.windows.flag.toLocaleString('en-US')}` : "each model's own window"} (a loop is capped at its own model's window; fires at ${ENGINE_MARGIN.toLocaleString('en-US')} below it), native summaries, the kept-out tokens back (${dec(CENTRAL.cpt)} chars/token; 3.5 in the range) and no read-back (neither its tokens nor its round trip), the diet's tokens in every request, no keep-alive, no rules text, the same cache TTL per request`,
-      `a native summary leaves ${CENTRAL.K.teammate / 1000}k (teammates; 30-80k in the range), ${CENTRAL.K.main / 1000}k (main), ${CENTRAL.K.subagent / 1000}k (subagents) and costs one summary request (the context read from the cache + ${SUMMARY_IN.toLocaleString('en-US')} uncached input tokens + the summary's output) x ${CENTRAL.multOn} with the plugin, x ${CENTRAL.multOff} without, and x ${CENTRAL.multOff} with it too for a loop whose window is the same in both worlds (discarded precomputes, counted on one long session)`,
-      `the summary's output, central: ${CENTRAL.sumFit.a} x context^${CENTRAL.sumFit.b} characters (fitted on ${REAL_BOUNDARIES} real compaction boundaries) at ${dec(CENTRAL.sumCpt)} chars per token, times ${CENTRAL.sumThink} for thinking tokens; the cheap end of the range is ${SUMMARY_FIT_MIXED.a} x context^${SUMMARY_FIT_MIXED.b} characters at 3.0 chars per token with no thinking, the dear end ${SUMMARY_DEAR.toLocaleString('en-US')} output tokens at any size; how large a summary is billed on a thinking-heavy model is the least certain part of this estimate`,
+      `a native summary leaves ${CENTRAL.K.teammate / 1000}k (teammates; 30-80k in the range), ${CENTRAL.K.main / 1000}k (main), ${CENTRAL.K.subagent / 1000}k (subagents) and costs one summary request (the context read from the cache + ${SUMMARY_IN.toLocaleString('en-US')} uncached input tokens + the summary's output) x ${CENTRAL.multOn} with the plugin, x ${CENTRAL.multOff} without, and x ${CENTRAL.multOff} with it too for a loop whose window is the same in both worlds and where the plugin's one-round wait never acted (the extra requests are discarded precomputes, counted on one long session)`,
+      `the summary's output, central: ${CENTRAL.sumFit.a} x context^${CENTRAL.sumFit.b} characters (fitted on ${REAL_BOUNDARIES} real compaction boundaries) at ${dec(CENTRAL.sumCpt)} chars per token, times ${CENTRAL.sumThink} for thinking tokens; the cheap end of the range is ${SUMMARY_FIT_MIXED.a} x context^${SUMMARY_FIT_MIXED.b} characters at 3.0 chars per token with no thinking, the dear end ${SUMMARY_DEAR.toLocaleString('en-US')} output tokens at any size (the central itself where that is larger, above about 920,000 tokens of context); how large a summary is billed on a thinking-heavy model is the least certain part of this estimate`,
       `the engine fires at ${ENGINE_MARGIN.toLocaleString('en-US')} below the window: that margin was not measured on 200K models; a loop is priced and windowed at its first request's model (a session that switched model is replayed at that one)`,
       `windows per model (replay window of each loop: Claude Code's own value seen at the session start = observed, else the shipped table = seed, else assumed): ${(input.windowsByModel || []).map((x) => `${x.model} ${x.window.toLocaleString('en-US')} (${x.from === 'assumed' ? `assumed: ${x.why || 'none known'}` : x.from})`).join(', ')}`,
       ...(input.loops.some((L) => L.cards.long) ? ["a request above a model's prompt-size price step (Haiku 5.5: 100,000 prompt tokens) is priced on its long card, every component, at the prompt of that request"] : []),
+      ...(input.loops.some((L) => L.mainTtl && !L.linked) ? [(() => { const c = (levers.mainTtl || {}).central; const w = mainTtlWord(c, mainTtlDirOf(input.loops)); return w ? (c < 0 ? `the saving includes main TTL as a cost of ${w} its row's figure (see its row)` : `the saving includes main TTL ${w} (see its row)`) : 'the saving includes main TTL, which the unseen part can move either way (see its row)'; })()] : []),
       `a stub keeps the prefix + ${CENTRAL.f} of the rest (0.20-0.33), native when the prefix is over ${CENTRAL.theta} of the firing point; the levers are left out one at a time, so they do not add up to the saving`,
     ],
   };
 }
 
-const usd = (n) => (n === null || n === undefined ? 'n/a' : `${n < 0 ? '-' : ''}$${Math.abs(n).toFixed(2)}`);
+// Two decimals. Every dollar figure that reaches this text is rounded to the cent upstream, so a saving under half a cent
+// prints "$0.00" and its share "n/a (under a cent)" (the honest output: the replay cannot tell that from nothing).
+const usd = (n) => {
+  if (n === null || n === undefined) return 'n/a';
+  const s = Math.abs(n).toFixed(2);
+  return `${n < 0 && s !== '0.00' ? '-' : ''}$${s}`;
+};
 const sgn = (n) => (n > 0 ? `+${usd(n)}` : usd(n));
 
 export function formatCounterfactual(v) {
@@ -551,7 +678,7 @@ export function formatCounterfactual(v) {
   // 0.5.0 WP6: the replay the saving uses (summary requests in), with its own range, so the figures below subtract.
   L.push(`  replay with the plugin (estimate, summary requests in): ${usd(v.on.central)} (range ${usd(v.on.lo)}-${usd(v.on.hi)})`);
   L.push(`  no plugin (estimate): ${usd(v.off.central)} (range ${usd(v.off.lo)}-${usd(v.off.hi)})`);
-  L.push(`  saving (estimate) = no plugin - replay with the plugin: ${usd(v.saving.central)} = ${v.savingShare}% (range ${usd(v.saving.lo)} to ${usd(v.saving.hi)}, ${v.savingShareRange[0]}% to ${v.savingShareRange[1]}%)`);
+  L.push(`  saving (estimate) = no plugin - replay with the plugin: ${usd(v.saving.central)} = ${v.savingShare === null || !v.savingShareRange ? 'n/a (under a cent)' : `${v.savingShare}%`} (range ${usd(v.saving.lo)} to ${usd(v.saving.hi)}${v.savingShare === null || !v.savingShareRange ? '' : `, ${v.savingShareRange[0]}% to ${v.savingShareRange[1]}%`})`);
   const loc = (x) => Number(x).toLocaleString('en-US');
   L.push(`  per lever, each left out alone (+ saved, - cost; estimates; ranges over ${v.counts.gridPoints} parameter sets):`);
   const lv = v.levers;
@@ -560,18 +687,23 @@ export function formatCounterfactual(v) {
   const user = (v.windowsUser || []).length ? `the user's ${v.windowsUser.map(loc).join('/')} in both (respected)` : '';
   const seenNote = (v.windowsSeen || []).length ? `no window set by the plugin: the same window in both worlds (${v.windowsSeen.map(loc).join('/')})` : '';
   const winNote = v.pluginWindow ? `${(v.windowsPlugin && v.windowsPlugin.length ? v.windowsPlugin : [].concat(v.windowOn)).map(loc).join('/')} vs the default ${(v.windowsOff && v.windowsOff.length ? v.windowsOff : [v.windowOff]).map(loc).join('/')}${user ? `; ${user}` : ''}${seenNote ? `; ${seenNote}` : ''}` : user || seenNote ? `${[user, seenNote].filter(Boolean).join('; ')}: 0` : 'not the plugin\'s (no switch applied): 0';
-  row('window', lv.window, winNote);
+  row('window', lv.window, v.stepGuardSessions > 0 ? `${winNote}; ${v.stepGuardSessions} of these set by the step guard (earlier compaction to stay under the price step)` : winNote);
   row('compaction mode', lv.compactionMode, `stubs where the plugin made them vs native summaries (${v.measured.stubs} stubs)`);
   // I6 (0.5.0): the wait after a tool round is in the bill with the plugin and cannot be separated by the replay; with
   // none in the selection (no window of the plugin's: it is inert) it shows 0.
   row('one-round wait', lv.oneRoundWait, v.counts.waits ? `in the bill with the plugin, not separated (${v.counts.waits} waits)` : 'inert: no wait in these sessions');
-  row('handoff notes', lv.notes, `${lv.notes.notes} notes; inference: output after each note over the agent's mean`);
+  row('handoff notes', lv.notes, `${lv.notes.notes} notes; inference: output after each note over the agent's mean; not in the saving (inference)`);
   // 0.4.6 fix 1 (RS F3): the no-plugin replay keeps each request's TTL, so this lever is not part of the saving.
   row('TTL split', lv.ttlSplit, '0 vs no plugin (the no-plugin replay keeps each request\'s TTL); this figure is vs every request at 1h');
   row('tool diet', lv.diet, 'deferral; connectors opt-in');
   row('spill / outline', lv.spillOutline, `net of the read-back trips (${usd(v.measured.trips)})`);
   row('keep-alive', lv.keepalive, `pings ${usd(v.measured.pings)}`);
   row('rules text', lv.rules, 'tokens only');
+  // 0.5.0 `ttl.main` (I6): 0 where no session applied it; else main requests only, at the account's default lifetime vs the one set
+  row('main TTL', lv.mainTtl || { central: 0, lo: 0, hi: 0 }, v.counts.mainTtl ? `${v.counts.mainTtlUnlinked > 0 ? (() => { const w = mainTtlWord((lv.mainTtl || {}).central, v.counts.mainTtlDir); return w ? ((lv.mainTtl || {}).central < 0 ? `a cost of ${w}, ` : `${w}, `) : ''; })() : ''}estimate: ${v.counts.mainTtl} session(s) ran at the lifetime this plugin set; their main requests re-priced at the account's default (1h where the limits show a subscription, else 5m); a run that paused longer than 5 minutes is where it costs more${v.counts.mainTtlUnlinked > 0 ? `; ${v.counts.mainTtlUnlinked} of them cannot be linked to an earlier run in your record of headless runs, so the first request of each run is priced as a new write in both worlds: a run that would have read the previous run's 1-hour cache is not in this figure` : ''}${v.counts.mainTtlShared > 0 ? `; ${v.counts.mainTtlShared} session(s) share a first prompt with an earlier run that ended within the default lifetime: priced as a read without the plugin (the range starts at nothing shared)` : ''}` : '0: not set');
+  // 0.5.0 `prefix.skillChars` (I6): the skill listing the cap shortened, in the first prompt of each main loop, against the
+  // listing of your own earlier sessions without the cap; "not measured here" without such sessions
+  row('listing caps', lv.listing || { central: 0, lo: 0, hi: 0 }, !v.listingCapped ? 'not set in any session: 0' : v.listingMeasured || v.listingBaselined ? `estimate: ${v.listingBaselined || v.listingMeasured} session(s) with the cap, the skill listing against your own sessions without it (prefix.skillChars is a budget for the skill listing; a value above Claude Code's default makes the listing longer, and that shows as a cost here; with a lower budget skills keep their names and lose their descriptions)` : `${v.listingCapped} session(s) with the cap, not measured here (no session of yours without it to compare with): 0`);
   for (const s of v.assumptions) L.push(`  assumes: ${s}`);
   if (Array.isArray(v.savingBounds)) L.push(`  assumes: the saving range is each parameter set's no-plugin minus its own replay; it lies within no plugin low - replay high to no plugin high - replay low (${usd(v.savingBounds[0])} to ${usd(v.savingBounds[1])})`);
   if (v.counts.unpriced) L.push(`  left out: ${v.counts.unpriced} request(s) on models without a price${v.unpricedKeys && v.unpricedKeys.length ? ` (${v.unpricedKeys.map((x) => x.key).join(', ')}: not estimated; set stats.pricesPerMTok.<model>)` : ''}`);

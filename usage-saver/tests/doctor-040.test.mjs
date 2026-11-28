@@ -43,7 +43,9 @@ test('environment notes, set in the process env: a note each, never warn or fail
   assert.match(cap.detail, /is yours \(the value the plugin would set\): the plugin never writes over it, so its switch cache\.midConvSystem \(-mid_conv_system\) is off/);
   const ttl = rowOf(rows, 'cache TTL');
   assert.match(ttl.detail, /=1h \(env\)/);
-  assert.match(ttl.detail, /a split by role \(1h for the lead and teammates, 5m for subagents and forks\) can save a little more/);
+  // (no figure from one account's traffic in a text every user reads)
+  assert.match(ttl.detail, /a different split \(1h for the lead and teammates and 5m for subagents and forks\) can cost a little less or more depending on your own traffic: check it against your own records/);
+  assert.doesNotMatch(ttl.detail, /%|measured mix/);
   assert.match(ttl.detail, /experimental\.cacheTtl/);
   assert.match(ttl.detail, /beats an agent's own cacheTtl/);
   assert.equal(rowOf(rows, 'environment'), undefined);
@@ -90,7 +92,7 @@ test('environment notes, the heartbeat says the plugin set it (the opt-in knob):
   const ttl = rowOf(notes({ env: { CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: '1h' }, hb: hbSet({ CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: { action: 'set', value: '1h', rule: 'teams-ttl' } }) }), 'cache TTL');
   assert.equal(ttl.level, 'note');
   assert.match(ttl.detail, /=1h \(set by this plugin \(ttl\.session, agent teams\)\)/);
-  assert.equal(lc.HARD_RULE_EXCEPTION.value, '-mid_conv_system');
+  assert.equal(lc.HARD_RULE_EXCEPTIONS[0].value, '-mid_conv_system');
 });
 
 test('settingsEnvSources: managed, project local, project, user in that order; a broken or env-less file is skipped', () => {

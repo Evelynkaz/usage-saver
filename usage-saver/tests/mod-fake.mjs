@@ -61,7 +61,9 @@ export function apiFor($, e, attachments = {}) {
 // effort `forkEffort`); `spawnImpl(args)` answers $.agent.spawn (default: a deny); `rateLimits` what $.session.usage()
 // reports; `manualTimers`: a $.clock.after wait longer than 10 s is not run by itself, it is listed in `timers` for the
 // test to fire (shorter ones, the hooks' deadlines, run as before).
-export function fake({ root = '/plugin', env = {}, files = {}, dirs = {}, agents = [], rows = {}, defaults = DEFAULTS, policies = SHIPPED_POLICIES, settings = {}, model = 'claude-haiku-5-5', hookEnv = { CLAUDE_PID: '4242' }, deny = {}, windowSource = null, existing = ['/data'], info = { transcriptPath: '/proj/sess-1.jsonl' }, compactImpl = null, state = new Map(), appendImpl = null, cwd = null, apiImpl = null, forkImpl = null, forkCtx = 60000, forkEffort = 'medium', spawnImpl = null, rateLimits = [], manualTimers = false, ctxWindow = 1000000, threshold = undefined, modelLabel = undefined, autoOn = undefined, cost = undefined, ui = false } = {}) {
+export function fake({ root = '/plugin', env = {}, files = {}, dirs = {}, agents = [], rows = {}, defaults = DEFAULTS, policies = SHIPPED_POLICIES, settings = {}, model = 'claude-haiku-5-5', hookEnv = { CLAUDE_PID: '4242' }, deny = {}, windowSource = null, existing = ['/data'], info = { transcriptPath: '/proj/sess-1.jsonl' }, compactImpl = null, state = new Map(), appendImpl = null, cwd = null, apiImpl = null, forkImpl = null, forkCtx = 60000, forkEffort = 'medium', spawnImpl = null, rateLimits = [], manualTimers = false, ctxWindow = 1000000, threshold = undefined, modelLabel = undefined, autoOn = undefined, cost = undefined, ui = false, breakdownExtra = null } = {}) {
+  // WP7 W6: every argument `$.session.usage` was called with (a test asks for the breakdown kind asked), and extra fields of the breakdown.
+  const usageArgs = [];
   const store = { [P(`${root}/config/defaults.json`)]: JSON.stringify(defaults), [P(`${root}/.claude-plugin/plugin.json`)]: JSON.stringify({ name: 'usage-saver', version: '0.2.1' }) };
   for (const [f, text] of Object.entries(policies || {})) store[P(`${root}/config/${f}`)] = text;
   for (const [k, v] of Object.entries(files)) store[P(k)] = v;
@@ -212,15 +214,16 @@ export function fake({ root = '/plugin', env = {}, files = {}, dirs = {}, agents
         return appendImpl ? appendImpl(a) : { stored: true, uuid: `row-${appended.length}` };
       },
       model: async () => (count('session.model'), typeof model === 'function' ? model() : model),
-      usage: async () => {
+      usage: async (a) => {
         count('session.usage');
+        usageArgs.push(a === undefined ? null : a);
         const w = envGet('CLAUDE_CODE_AUTO_COMPACT_WINDOW');
         const src = w !== undefined ? 'env' : windowSource || (settings.autoCompactWindow !== undefined ? 'settings' : 'model-default');
         const raw = w !== undefined ? Math.min(Number(w), ctxWindow) : src === 'settings' && settings.autoCompactWindow ? settings.autoCompactWindow : ctxWindow;
         // 0.5.0 WP3: the start observation's figures; absent unless a test gives them (`threshold`: the engine's
         // autoCompactThreshold, `autoOn`: isAutoCompactEnabled, `modelLabel`: absent for a model it has no name for,
         // `cost`: a number (usd) or a function returning { usd }).
-        const breakdown = { rawMaxTokens: raw, autocompactSource: src, ...(threshold !== undefined ? { autoCompactThreshold: threshold } : {}), ...(autoOn !== undefined ? { isAutoCompactEnabled: autoOn } : {}), ...(modelLabel !== undefined ? { modelLabel } : {}) };
+        const breakdown = { rawMaxTokens: raw, autocompactSource: src, ...(threshold !== undefined ? { autoCompactThreshold: threshold } : {}), ...(autoOn !== undefined ? { isAutoCompactEnabled: autoOn } : {}), ...(modelLabel !== undefined ? { modelLabel } : {}), ...(breakdownExtra && typeof breakdownExtra === 'object' ? breakdownExtra : {}) };
         const c = typeof cost === 'function' ? cost() : cost;
         return { context: { window: ctxWindow, breakdown }, ...(c !== undefined ? { cost: typeof c === 'number' ? { usd: c } : c } : {}), rateLimits: typeof rateLimits === 'function' ? rateLimits() : rateLimits };
       },
@@ -282,7 +285,7 @@ export function fake({ root = '/plugin', env = {}, files = {}, dirs = {}, agents
     await t.fn();
     return t;
   };
-  return { $, written, calls, reads, env: envState, sets, state, appended, forks, spawns, timers, liveTimers, fire, statuses };
+  return { $, written, calls, reads, env: envState, sets, state, appended, forks, spawns, timers, liveTimers, fire, statuses, usageArgs };
 }
 
 const never = () => new Promise(() => {});

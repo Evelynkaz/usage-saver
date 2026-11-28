@@ -657,7 +657,7 @@ test('hard rule: the B9 code only reads the effort and the model a request carri
   const ldg = fs.readFileSync(path.join(ROOT, 'lib', 'ledger.mjs'), 'utf8').replace(/^\s*\/\/.*$/gm, '');
   const rhs = [...ldg.matchAll(/\.(effort|model)\s*=(?!=)\s*([^;\n]+)/g)].map((m) => `${m[1]}=${m[2].trim()}`);
   assert.ok(rhs.length >= 3);
-  for (const x of rhs) assert.match(x, /^effort=(e|lr)\.effort$|^model=(str\(r\.model, 80\) \|\| rec\.model|rec\.model \|\| e\.model\.slice\(0, 80\)|model\.slice\(0, 80\)|str\(a\.model, 80\) \|\| rec\.model)$/, `the ledger records what it read: ${x}`);
+  for (const x of rhs) assert.match(x, /^effort=(e|lr)\.effort$|^model=(modelOf\(r\.model\) \|\| rec\.model|rec\.model \|\| modelOf\(e\.model\)|modelOf\(model\) \|\| rec\.model|modelOf\(a\.model\) \|\| rec\.model)$/, `the ledger records what it read: ${x}`);
   // Dynamic: an Agent call that names a model, under STRONG, reaches the engine by identity.
   const s = setup({ files: { '/data/config.json': JSON.stringify({ version: 2, profile: 'strong' }) } });
   await start(s);

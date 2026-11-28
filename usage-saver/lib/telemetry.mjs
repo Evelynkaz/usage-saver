@@ -5,7 +5,7 @@
 // tool names, classes of things (file kind, command class), path hashes, char counts and times. Never
 // prompt or response text, tool arguments, file contents, command lines, paths or environment values.
 // Every record is bounded (RECORD_MAX_BYTES); a record over the bound is cut to its core fields.
-import { hashKey, normPath } from './core.mjs';
+import { hashKey, normPath, reduceModelId, keptModelId } from './core.mjs';
 import { modelInfo, normalizeModelId, resolveModelId, ctxBand, reqBand } from './policy.mjs';
 
 export const SCHEMA_VERSION = 1;
@@ -52,7 +52,14 @@ const str = (v, max = 80) => (typeof v === 'string' && v !== '' && v.length <= m
 const NAME_RE = /^[A-Za-z0-9_.:@+-]+$/;
 export const nameStr = (v, max = 80) => (typeof v === 'string' && v !== '' && v.length <= max && NAME_RE.test(v) ? v : null);
 // A model id: a Bedrock ARN keeps only its model part (after the last '/'), never the account number.
-export const modelStr = (v, max = 80) => (typeof v === 'string' && /^arn:/i.test(v) ? str(v.slice(v.lastIndexOf('/') + 1), max) : str(v, max));
+// The name of a model a report shows: the normalised id (no cloud account part), null when there is none.
+export const shownModel = (v) => normalizeModelId(v);
+// (any id with a '/' is a path: an ARN, a `projects/<id>/...` name; the same reducer as the events use). The reduced form is kept
+// only when it names the same model as the whole id (`<model>/v2` reduces to `v2`, which is not the model): else the normalised id of
+// the whole is stored.
+export function modelStr(v, max = 80) {
+  return keptModelId(v, max); // (core.mjs: one rule for telemetry and the heartbeat)
+}
 const iso = (ms) => (typeof ms === 'number' && Number.isFinite(ms) && Math.abs(ms) < 8.64e15 ? new Date(ms).toISOString() : null);
 const STOPS = new Set(['end_turn', 'max_tokens', 'stop_sequence', 'tool_use', 'pause_turn', 'compaction', 'refusal', 'model_context_window_exceeded']);
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);

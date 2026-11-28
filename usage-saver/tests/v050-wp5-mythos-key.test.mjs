@@ -50,6 +50,7 @@ export const CODE_ALLOW = [
   ['scripts/profile.mjs', "policy.aliasModel('opus'", 'the plan-mode model of that alias word, shown in the cell report'],
   ['scripts/profile.mjs', "plan || 'opus'", 'the same report text'],
   ['scripts/profile.mjs', 'export const PACK_DOES', 'the optional hunter pack\'s own description'],
+  ['lib/advice.mjs', 'const CACHING_OFF', 'Claude Code\'s own variable names that switch the cache off for one family: names the user may have set, read by an advice row (a report); no behaviour is keyed on them'],
   ['lib/selftest.mjs', '', 'the self-test\'s fixtures (the whole file; the line patterns would only restate it)'],
 ];
 // JSON: [file, key path prefix (dot-joined), reason]; a hit under a prose key is never a hit.

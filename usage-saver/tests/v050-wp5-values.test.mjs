@@ -199,7 +199,8 @@ test('the shipped lists: RELATED holds the new names; the mod reads each by one 
   const src = fs.readFileSync(path.join(ROOT, 'hooks', 'mod.mjs'), 'utf8');
   for (const n of ['DISABLE_COMPACT', 'CLAUDE_CODE_DISABLE_1M_CONTEXT', 'CLAUDE_CODE_PROMPT_CACHE_TTL']) {
     assert.equal(src.split('\n').filter((l) => l.includes(`$.env.get('${n}')`)).length, 1, n);
-    assert.ok(!src.includes(`$.env.set('${n}'`), n);
+    // (0.5.0 `ttl.main`: the plugin now sets the main cache lifetime variable itself, by one literal line; the other two are never set)
+    if (n !== 'CLAUDE_CODE_PROMPT_CACHE_TTL') assert.ok(!src.includes(`$.env.set('${n}'`), n);
   }
 });
 
@@ -216,6 +217,24 @@ test('frontmatterWindow reads an agent definition\'s autoCompactWindow the way C
   assert.equal(core.frontmatterWindow(doc('600000 # why')), 600000);
   // groups of three after a 1-3 digit head with ONE kind of separator
   for (const v of ['600,000', '600 000', '600 000', '"600_000"', '1,000,000', '1_000_000']) assert.equal(core.frontmatterWindow(doc(v)), v.includes('1') && v.length > 7 ? 1000000 : 600000, JSON.stringify(v));
+  // four rarer forms Claude Code takes: a narrow no-break space (U+202F) between the groups, a leading `+`, a quoted value with
+  // spaces round the number, a hex form (0x927C0 = 600000, 0xF4240 = 1000000)
+  assert.equal(core.frontmatterWindow(doc('600 000')), 600000);
+  assert.equal(core.frontmatterWindow(doc('1 000 000')), 1000000);
+  assert.equal(core.frontmatterWindow(doc('+600000')), 600000);
+  assert.equal(core.frontmatterWindow(doc('"+600000"')), 600000);
+  assert.equal(core.frontmatterWindow(doc('+6e5')), 600000);
+  assert.equal(core.frontmatterWindow(doc('"  600000 "')), 600000);
+  assert.equal(core.frontmatterWindow(doc("' 600_000 '")), 600000);
+  assert.equal(core.frontmatterWindow(doc('0x927C0')), 600000);
+  assert.equal(core.frontmatterWindow(doc('0xf4240')), 1000000);
+  // F10 (fix round W7): the hex form is a YAML number, so only an UNQUOTED one without a sign counts; a quoted hex form and `+0x...`
+  // read as ignored (changed: `"0x927C0"` was 600000, now null: no evidence that Claude Code reads a quoted hex string or a signed one).
+  // The `+` is stripped for the decimal forms only; the hex form is tested on the value as written.
+  assert.equal(core.frontmatterWindow(doc('0XF4240')), 1000000);
+  for (const v of ['"0x927C0"', "'0xf4240'", '+0x927C0', '+0xF4240', '"+0x927C0"']) assert.equal(core.frontmatterWindow(doc(v)), null, JSON.stringify(v));
+  // the same minimum for each, and the mixed or malformed forms stay null
+  for (const v of ['99 999', '+99999', '"  99999 "', '0x1869F', '0x', '+', '+-600000', '600 000_000', '600  000', '"600000 abc"x', '0x927G0']) assert.equal(core.frontmatterWindow(doc(v)), null, JSON.stringify(v));
   // else the leading-integer prefix: a suffix is cut off, so `600k` reads as 600 (below the minimum); `600000k` as 600000
   assert.equal(core.frontmatterWindow(doc('600000k')), 600000);
   assert.equal(core.frontmatterWindow(doc('600000_')), 600000);

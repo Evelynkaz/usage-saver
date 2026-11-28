@@ -55,8 +55,9 @@ test('emptyCard: numbers, enum words, version strings and the clipped id only (I
   const c = mc.emptyCard('Anthropic/claude-opus-4-8[1m]', CTX);
   assert.equal(c.v, 1);
   assert.equal(c.key, 'claude-opus-4-8');
-  assert.equal(c.id, 'Anthropic/claude-opus-4-8[1m]');
-  assert.deepEqual(c.spellings, ['Anthropic/claude-opus-4-8[1m]']);
+  // (round X2, Y5: an id with a path in it is reduced to its last segment, as the events do)
+  assert.equal(c.id, 'claude-opus-4-8[1m]');
+  assert.deepEqual(c.spellings, ['claude-opus-4-8[1m]']);
   assert.equal(c.firstSeen, T0);
   assert.equal(c.lastSeen, T0);
   assert.equal(c.ccVersion, '2.1.330');
@@ -99,7 +100,7 @@ test('parseCard(serializeCard(c)) round-trips; truncated, wrong-typed or foreign
 test('parseCard clips: oversize pending cut to 12, spellings 8, answeredAs 4, stub 8; bad entries dropped; numbers and words only', () => {
   const c = mc.emptyCard('claude-x-1', CTX);
   const iv = (i) => ({ in: 1, cw5: 0, cw1: 2, cr: 3, out: 4, usd: 0.01, minPrompt: 10, maxPrompt: 20, at: T0 + i, ccVersion: '2.1.330' });
-  const fat = { ...c, pending: Array.from({ length: 30 }, (_, i) => iv(i)), spellings: Array.from({ length: 20 }, (_, i) => `vendor${i}/claude-x-1`), answeredAs: Array.from({ length: 9 }, (_, i) => `claude-y-${i}`) };
+  const fat = { ...c, pending: Array.from({ length: 30 }, (_, i) => iv(i)), spellings: Array.from({ length: 20 }, (_, i) => `us.anthropic.claude-x-1-v1:${i}`), answeredAs: Array.from({ length: 9 }, (_, i) => `claude-y-${i}`) };
   fat.stub = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`2.1.${300 + i}`, { verdict: 'verified', at: T0 + i, check: 'prefix' }]));
   fat.pending.push({ in: 'x' }, null, 7);
   const p = mc.parseCard(JSON.stringify(fat));
@@ -128,7 +129,7 @@ test('serializeCard output stays within 16 KB with 8 spellings, 8 stub versions,
   c.pending = Array.from({ length: 12 }, (_, i) => iv(i));
   c.misses = Array.from({ length: 4 }, (_, i) => ({ ...iv(i), rel: 0.1 }));
   c.stepCand = Array.from({ length: 16 }, (_, i) => ({ lo: 100000 + i, hi: 200000 + i, f: 3.00000001 }));
-  c.spellings = Array.from({ length: 8 }, (_, i) => `gateway-number-${i}.example/anthropic/claude-sonnet-5-5`);
+  c.spellings = Array.from({ length: 8 }, (_, i) => `eu.anthropic.claude-sonnet-5-5-v${i}:0`);
   c.answeredAs = ['claude-a-1', 'claude-b-1', 'claude-c-1', 'claude-d-1'];
   c.stub = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`2.1.33${i}`, { verdict: i % 2 ? 'failed' : 'verified', at: T0 + i, check: 'prefix' }]));
   c.seedOk = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`2.1.33${i}`, T0 + i]));

@@ -652,6 +652,56 @@ export function legacyEnvUse(env, suffixes = SAVER_ENV) {
   return { read, both };
 }
 
+// A model id as the plugin writes it into an event or a heartbeat: a cloud resource name (an ARN, a `projects/...`
+// path) carries an account or project identifier, so only its last path segment is kept, clipped to 80 characters. A last
+// segment with no digit (`<model id>/latest`) is not the model: the segment before it is kept too, but only where it is non-empty
+// and holds no `:` (the segment before an ARN's resource is its whole account prefix); no model name is consulted. Not a string: null.
+export function reduceModelId(v, max = 80) {
+  if (typeof v !== 'string' || v === '') return null;
+  const segs = v.split('/');
+  const last = segs[segs.length - 1];
+  const prev = segs.length > 1 ? segs[segs.length - 2] : '';
+  const kept = !/\d/.test(last) && prev !== '' && !prev.includes(':') ? `${prev}/${last}` : last;
+  return kept.slice(0, max);
+}
+
+// The model id as telemetry and the heartbeat keep it (one rule for both): a plain id as it is; an id with a '/' (a cloud ARN, a
+// `projects/<id>/...` name) reduced to its model part, and only when the reduced form names the same model as the whole id
+// (`<model>/v2` reduces to `v2`, which is not the model): else the normalised id of the whole. Never an account or project part.
+// null when there is none or it holds a character outside the id alphabet or is over `max`.
+const MODEL_ID_RE = /^[A-Za-z0-9_.:@/[\]+ -]+$/;
+export function keptModelId(v, max = 80) {
+  const ok = (s) => (typeof s === 'string' && s !== '' && s.length <= max && MODEL_ID_RE.test(s) ? s : null);
+  if (!(typeof v === 'string' && (/^arn:/i.test(v) || v.includes('/')))) return ok(v);
+  const reduced = reduceModelId(v, max);
+  const whole = policy.normalizeModelId(v);
+  if (reduced !== null && policy.normalizeModelId(reduced) === whole) return ok(reduced);
+  return ok(whole);
+}
+
+// An error's text with every path-like substring (an absolute POSIX path, a Windows drive path, a `~/` path) replaced by its
+// base name: a file-system error carries the path ("... open '/hm/u/state/x.json'"), and no path goes into an event (I7).
+// A QUOTED path is replaced whole (it may hold spaces); the bare pass takes a path of two or more parts whose first slash does
+// not follow a letter, digit, `_`, `.`, `:`, `/` or `-` (so a URL, a date, a model id and a lone `/compact` stay).
+export function scrubPaths(text) {
+  if (typeof text !== 'string') return '';
+  const base = (m) => {
+    const parts = m.split(/[\\/]/).filter((x) => x !== '');
+    return parts.length ? parts[parts.length - 1] : m;
+  };
+  const q = text.replace(/(['"`])((?:[A-Za-z]:[\\/]|~[\\/])[^'"`\r\n]+|[\\/][^'"`\r\n]*[\\/][^'"`\r\n]*)\1/g, (m, quote, body) => {
+    const b = base(body);
+    return b === body ? m : `${quote}${b}${quote}`;
+  });
+  return q.replace(/(?<![A-Za-z0-9_.-])(?:[A-Za-z]:[\\/]|~[\\/])[^\s'"`<>|:*?]+|(?<![A-Za-z0-9_.:/\\-])[\\/][^\s'"`<>|:*?\\/]+[\\/][^\s'"`<>|:*?]+/g, base);
+}
+
+// "Agent teams on" as Claude Code reads its variable: 1, true, yes or on in any case (after trimming). A string
+// that is not one of these is false; anything that is not a string (variable not set) is undefined.
+export function teamsOn(value) {
+  return typeof value === 'string' ? /^(1|true|yes|on)$/i.test(value.trim()) : undefined;
+}
+
 function truthyEnv(v) {
   return typeof v === 'string' && /^(1|true|yes|on)$/i.test(v.trim());
 }
@@ -2410,8 +2460,9 @@ export function frontmatterModel(text) {
 
 // The `autoCompactWindow:` of an agent definition's YAML frontmatter (the user's own window for that agent), read as
 // Claude Code reads it there: a plain number (digits, digit groups joined by `_`, an optional fraction, an exponent
-// form), at least 100000, no maximum (where it is used it is capped by the loop's own model window). A `k` / `M`
-// suffix is not read there as a window; anything else is null.
+// form, a hex form, a leading `+`, a quoted value with spaces round it, digit groups joined by `_`, `,`, a space, a no-break
+// or a narrow no-break space), at least 100000, no maximum (where it is used it is capped by the loop's own model window).
+// A `k` / `M` suffix is not read there as a window; anything else is null.
 const FM_WINDOW_KEY = /^autoCompactWindow:[ \t]*(.*?)[ \t]*$/m;
 function frontmatterOf(text) {
   if (typeof text !== 'string') return null;
@@ -2426,11 +2477,14 @@ export function frontmatterWindow(text) {
   // the value as Claude Code reads it: the scalar without its comment; quotes make it a string
   const body = k[1].replace(/\s+#.*$/, '').trim();
   const q = /^(["'])(.*)\1$/.exec(body);
-  const val = q ? q[2] : body;
+  // a quoted value is trimmed (spaces round the number), and one leading `+` is a sign (as a number's own reading takes it)
+  const written = q ? q[2].trim() : body;
+  const val = written.replace(/^\+(?=\d)/, ''); // the `+` is stripped for the decimal forms only
   let n = null;
   if (!q && /^\d+(?:\.\d+)?$/.test(val)) n = Number(val); // a YAML number: an integer counts
   else if (/^\d+(?:\.\d+)?[eE][+-]?\d+$/.test(val)) n = Number(val); // an exponent form
-  else if (/^\d{1,3}([_,  ])\d{3}(?:\1\d{3})*$/.test(val)) n = Number(val.replace(/[_,  ]/g, '')); // groups of three, one separator kind
+  else if (!q && /^0[xX][0-9a-fA-F]+$/.test(written)) n = Number(written); // an unquoted hex form (a YAML number), no sign: a quoted one or `+0x...` reads as ignored
+  else if (/^\d{1,3}([ _,  ])\d{3}(?:\1\d{3})*$/.test(val)) n = Number(val.replace(/[ _,  ]/g, '')); // groups of three, one separator kind
   else {
     const p = /^\d+/.exec(val); // else the leading integer prefix (`600k` reads as 600)
     if (p) n = Number(p[0]);
@@ -2441,6 +2495,33 @@ export function frontmatterWindow(text) {
 export function frontmatterHasWindowKey(text) {
   const fm = frontmatterOf(text);
   return fm !== null && FM_WINDOW_KEY.test(fm);
+}
+
+// The `cacheTtl:` of the nested `experimental:` block of an agent definition's frontmatter (the agent's own cache
+// lifetime), as the written text without quotes or comment; null when there is no block, the block is not a block
+// (a scalar after the colon, a tab indent), or the key has no value. Only its presence is used by the mod.
+export function frontmatterCacheTtl(text) {
+  const fm = frontmatterOf(text);
+  if (fm === null) return null;
+  const lines = fm.split(/\r?\n/);
+  const at = lines.findIndex((l) => /^experimental:[ \t]*(?:#.*)?$/.test(l));
+  if (at < 0) return null;
+  let indent = -1; // the indent of the block's first key: the key is only taken at that indent
+  for (let i = at + 1; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.trim() === '' || /^[ ]+#/.test(l)) continue;
+    if (!/^ +\S/.test(l)) return null; // the block ended (or a tab indent): no more keys of it
+    const n = /^ */.exec(l)[0].length;
+    if (indent < 0) indent = n;
+    if (n !== indent) continue; // a key of another key (deeper), or a malformed shallower one: not this block's
+    const k = /^ +cacheTtl:[ \t]*(.*?)[ \t]*$/.exec(l);
+    if (!k) continue;
+    const body = k[1].replace(/\s+#.*$/, '').trim();
+    const q = /^(["'])(.*)\1$/.exec(body);
+    const v = (q ? q[2] : body).trim();
+    return v === '' || v.startsWith('#') ? null : v;
+  }
+  return null;
 }
 
 export function makeEvent(input, component, action, fields) {

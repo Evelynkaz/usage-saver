@@ -406,7 +406,7 @@ test('formatCell explains every knob with its source, scope and the step that wi
   const text = policy.formatCell(resolve({ model: 'claude-opus-5-5', kind: 'teammate', effort: 'high' }, { profile: 'strong' }));
   for (const k of policy.KNOB_PATHS) assert.match(text, new RegExp(`^  ${k.replace(/\./g, '\\.')} `, 'm'), k);
   assert.match(text, /window\.tokens +433000 +strong:strong-window +session floor; agent; acts from B4/); // 0.5.0: STRONG's rule (was standard:base)
-  assert.match(text, /ttl\.perAgent .* not built \(D9\)/);
+  assert.match(text, /ttl\.perAgent .* no effect in this version$/m); // round B F12: was "not built (D9)"
   assert.match(policy.formatCell(resolve({ model: 'claude-opus-5-5' }, { profile: 'off' })), /inactive \(profile off\): nothing below acts/);
 });
 

@@ -213,6 +213,7 @@ test('REG static: the mod reads no alias environment name and calls neither alia
     if (/\bsetSwitch\(/.test(l) && !/function setSwitch/.test(l)) callers.push(fn);
   });
   // applySession decides the process switches once at session.start (D12); the other three are the cold cut's own
-  // lower-and-restore of the window (arm, re-stub lowering, restore).
-  assert.deepEqual([...new Set(callers)].sort(), ['applySession', 'coldArm', 'coldRestore', 'restubLowerWindow']);
+  // lower-and-restore of the window (arm, re-stub lowering, restore); round X5: autocompactStepBack unsets the window when the
+  // person types /autocompact <value> (the one set path, with undefined).
+  assert.deepEqual([...new Set(callers)].sort(), ['applySession', 'autocompactStepBack', 'coldArm', 'coldRestore', 'restubLowerWindow']);
 });

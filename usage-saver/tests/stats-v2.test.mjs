@@ -123,10 +123,13 @@ test('lifecycle: the lapsed wake and its cost vs a successor, context bands, com
   const lc = r.lifecycle;
   const o = P['claude-opus-5-5'];
   assert.equal(lc.lapses.count, 1);
-  assert.equal(lc.lapses.wakes, 1);
+  // round B: this lapse is the MAIN conversation's (the person's own return): not a wake (was 1), no successor to compare with (was 80,000 x 1h write)
+  assert.equal(lc.lapses.wakes, 0);
+  assert.equal(lc.lapses.returns, 1);
   assert.equal(lc.lapses.rewritten, 23000);
-  near(lc.lapses.usd, (23000 * (o.cacheWrite1h - o.cacheRead)) / 1e6, 'wake cost over a hit');
-  near(lc.lapses.successorUsd, (80000 * o.cacheWrite1h) / 1e6, 'successor from a handoff');
+  near(lc.lapses.usd, (23000 * (o.cacheWrite1h - o.cacheRead)) / 1e6, 'cost over a hit');
+  near(lc.lapses.returnUsd, (23000 * (o.cacheWrite1h - o.cacheRead)) / 1e6, 'the return costs what the lapse cost');
+  near(lc.lapses.successorUsd, 0, 'no wake: nothing to compare with a successor');
   assert.equal(lc.lapses.list[0].kind, 'main-interactive');
   assert.equal(lc.ctxBands.byKind.teammate['400-700k'], 1);
   near(lc.ctxBands.above400kShare, Math.round((1 / 13) * 1e4) / 1e4, 'share above 400k');

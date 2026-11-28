@@ -12,7 +12,7 @@
 //           { session, agent, ts, pathHash, chars, source: 'persisted' } found in transcripts
 //   spawns  { session, agent, parent, kind, promptChars, sharedChars, windows, sharedWindows, src }
 import { priceFor, costOf, pathHash, savedReadMode, TOOL_CHARS_PER_TOKEN, SUCCESSOR_TOKENS, REFETCH_REQUESTS, TTL_MS, TTL_SLACK_MS } from './telemetry.mjs';
-import { modelInfo, ctxBand, CTX_BANDS } from './policy.mjs';
+import { modelInfo, normalizeModelId, ctxBand, CTX_BANDS } from './policy.mjs';
 import { TOOLSEARCH_OUTPUT_TOKENS } from './diet.mjs';
 
 const key = (session, agent) => `${session || '-'}|${agent || 'main'}`;
@@ -99,7 +99,9 @@ export function agentFacts(a, list, models) {
   const effort = (list.find((r) => typeof r.effort === 'string') || {}).effort || (a && a.effort) || null;
   const kind = (a && a.kind) || (list.find((r) => r.kind) || {}).kind || null;
   const level = a && a.rules ? a.rules.level || 'custom' : 'none';
-  return { model, family: info.family || 'unknown', class: info.class, kind: kind || 'unknown', effort: effort || 'unknown', level, savedOutputLine: !!(a && a.rules && a.rules.savedOutput) };
+  // the name a report shows is the normalised id (the one the counterfactual and `profile` print): a cloud resource name carries an
+  // account identifier; the lookups above and the prices keep using the id as it came
+  return { model: normalizeModelId(model), family: info.family || 'unknown', class: info.class, kind: kind || 'unknown', effort: effort || 'unknown', level, savedOutputLine: !!(a && a.rules && a.rules.savedOutput) };
 }
 
 // ---------------------------------------------------------------- levers: net accounting
@@ -188,6 +190,19 @@ export function dietRow(ev, list, prices) {
   const deferred = ev.pool && Array.isArray(ev.pool.deferred) ? ev.pool.deferred : [];
   const row = { lever: 'diet', session: ev.session, agent: ev.agent || 'main', events: 1, tokensAdded: 0, usdAdded: 0, tokensKeptOut: S, usdSaved: 0, readBacks: 0, usdCounter: 0, roundTrips: 0 };
   if (!list.length) return row;
+  // ToolSearch round trips for the tools the plugin deferred: the request that searched (the nearest one at or before the first
+  // use of the tool). Counted first: a row whose dollars are n/a below still says how many there were.
+  const counted = new Set();
+  for (const tool of deferred) {
+    const i = list.findIndex((x) => (x.uses || []).some((u) => u.tool === tool));
+    if (i < 0) continue;
+    for (let j = i; j >= 0; j--) {
+      if (!(list[j].uses || []).some((u) => u.tool === 'ToolSearch')) continue;
+      counted.add(j);
+      break;
+    }
+  }
+  row.roundTrips = counted.size;
   // WP5 round 6a: each request at the card of its own prompt size: the first request writes S at its write price,
   // each later one reads it at its own read price, each compaction writes it again (w_i - r_i); a card missing for
   // any request leaves the figure unpriced. Requests on the first card's rates are counted `same x rate` so a loop on
@@ -216,24 +231,15 @@ export function dietRow(ev, list, prices) {
   if (ev.loop === 'main' && Number(ev.sharedPrefixBase) > 0 && deferred.length) {
     const crBase = Number(ev.sharedPrefixBase);
     const crA = Number(list[0].cr) || 0;
-    counter += ((crA - crBase) * r + (crBase - S - crA) * w) / 1e6;
+    // The first request read more than the shared base: the run hit a cache an earlier run wrote (its own predecessor's
+    // whole prefix), so what the deferral changed cannot be told: the measured difference stays, the dollars are n/a.
+    if (crA > crBase) return { ...row, usdSaved: null, usdCounter: null, readOverBase: crA - crBase };
+    // The counter-cost is never negative: a lever is not credited with a cache hit it did not cause.
+    counter += Math.max(0, ((crA - crBase) * r + (crBase - S - crA) * w) / 1e6);
     saved = (S * r * same + S * other + compSame * S * (w - r) + S * compOther) / 1e6;
   } else saved = (S * (w + r * same + other) + compSame * S * (w - r) + S * compOther) / 1e6;
-  // ToolSearch round trips for the tools the plugin deferred.
-  const counted = new Set();
-  for (const tool of deferred) {
-    const i = list.findIndex((x) => (x.uses || []).some((u) => u.tool === tool));
-    if (i < 0) continue;
-    for (let j = i; j >= 0; j--) {
-      if (!(list[j].uses || []).some((u) => u.tool === 'ToolSearch')) continue;
-      if (!counted.has(j)) {
-        counted.add(j);
-        counter += (ctx(list[j]) * cards[j].cacheRead + TOOLSEARCH_OUTPUT_TOKENS * cards[j].output) / 1e6;
-      }
-      break;
-    }
-  }
-  row.roundTrips = counted.size;
+  // each round trip: the context of the request that searched read again, plus its output
+  for (const j of counted) counter += (ctx(list[j]) * cards[j].cacheRead + TOOLSEARCH_OUTPUT_TOKENS * cards[j].output) / 1e6;
   row.usdSaved = saved;
   row.usdCounter = counter;
   return row;
@@ -325,12 +331,17 @@ export function sumLevers(rows, groupKey) {
     if (!m.has(k)) m.set(k, { ...g, events: 0, tokensAdded: 0, usdAdded: 0, tokensKeptOut: 0, usdSaved: 0, readBacks: 0, roundTrips: 0, usdCounter: 0, usdNet: 0, unpriced: 0 });
     const t = m.get(k);
     for (const f of ['events', 'tokensAdded', 'tokensKeptOut', 'readBacks', 'roundTrips']) t[f] += Number(r[f]) || 0;
-    if (r.usdNet === null) t.unpriced++;
+    // `unpriced` counts only rows with no price; a priced row whose dollars cannot be told (it read a cache an earlier run wrote)
+    // is counted in `unclear` alone.
+    if (Number(r.readOverBase) > 0) {
+      t.unclear = (t.unclear || 0) + 1;
+      t.readOverBase = (t.readOverBase || 0) + Number(r.readOverBase);
+    } else if (r.usdNet === null) t.unpriced++;
     for (const f of ['usdAdded', 'usdSaved', 'usdCounter', 'usdNet']) t[f] += Number(r[f]) || 0;
   }
-  // A group in which every event is unpriced has no dollar figure: null in all four (never 0). Tokens are still counted.
+  // A group in which every event is unpriced or cannot be told has no dollar figure: null in all four (never 0). Tokens are still counted.
   return [...m.values()].map((t) => {
-    const none = t.unpriced > 0 && t.unpriced === t.events;
+    const none = t.unpriced + (t.unclear || 0) > 0 && t.unpriced + (t.unclear || 0) === t.events;
     return { ...t, tokensAdded: Math.round(t.tokensAdded), tokensKeptOut: Math.round(t.tokensKeptOut), usdAdded: none ? null : round(t.usdAdded, 6), usdSaved: none ? null : round(t.usdSaved, 6), usdCounter: none ? null : round(t.usdCounter, 6), usdNet: none ? null : round(t.usdNet, 6) };
   });
 }
@@ -454,7 +465,7 @@ export function lapses(list, prices) {
       wake: prev.stop === 'end_turn',
       rewritten: r.cw || 0,
       usd: p ? ((r.cw || 0) * (write - p.cacheRead)) / 1e6 : null,
-      successorUsd: sp ? (SUCCESSOR_TOKENS * sp.cacheWrite1h) / 1e6 : null,
+      successorUsd: sp ? (SUCCESSOR_TOKENS * (ttl === '1h' ? sp.cacheWrite1h : sp.cacheWrite5m)) / 1e6 : null,
     });
   }
   return out;
@@ -557,7 +568,8 @@ export function adviceCounters(events) {
   const n = (a) => ev.filter((e) => e.action === a).length;
   const byFollow = {};
   for (const e of ev.filter((x) => x.action === 'refuse-followup' && typeof x.followed === 'string')) byFollow[e.followed] = (byFollow[e.followed] || 0) + 1;
-  const lapsed = ev.filter((e) => e.action === 'lapsed-wake');
+  // the mod also logs the user's own returns in the main conversation (agent null); a wake is an idle agent loop's
+  const lapsed = ev.filter((e) => e.action === 'lapsed-wake' && e.agent !== null && e.agent !== '' && e.agent !== 'main');
   return {
     staleWake: n('stale-wake'),
     refused: n('refused'),
@@ -693,7 +705,7 @@ export function buildModel({ requests, agents, events, spawns, prices, models, s
   });
   const leverNetOf = (rows) => {
     const t = sumLevers(rows, () => ({}))[0];
-    return t ? (t.unpriced > 0 && t.unpriced === t.events ? null : t.usdNet) : 0;
+    return t ? (t.unpriced + (t.unclear || 0) > 0 && t.unpriced + (t.unclear || 0) === t.events ? null : t.usdNet) : 0;
   };
   const totals = totalsOf(requests, prices);
   const aggregate = (keyFn) =>
@@ -728,7 +740,11 @@ export function buildModel({ requests, agents, events, spawns, prices, models, s
   };
   // Lifecycle
   const allLapses = agentRows.flatMap((a) => a.lapses.map((l) => ({ ...l, kind: a.kind, agent: a.agent, session: a.session })));
-  const wakes = allLapses.filter((l) => l.wake);
+  // A wake is an idle AGENT woken; a lapse of the main conversation after the person's turn is the person's own return (no successor is
+  // comparable for it): counted apart as `returns`.
+  const isMainAgent = (l) => l.agent === 'main';
+  const wakes = allLapses.filter((l) => l.wake && !isMainAgent(l));
+  const returns = allLapses.filter((l) => l.wake && isMainAgent(l));
   const sumUsd = (xs, f) => (xs.some((x) => x[f] === null) ? null : round(sum(xs, (x) => x[f]), 6));
   const bandsByKind = {};
   let above400 = 0;
@@ -749,7 +765,7 @@ export function buildModel({ requests, agents, events, spawns, prices, models, s
   const hiddenForks = events.filter((e) => e.component === 'telemetry' && e.action === 'hidden-fork').length;
   const mainTurns = sum(requests.filter((r) => r.agent === 'main'), (r) => (r.stop === 'end_turn' ? 1 : 0));
   const lifecycle = {
-    lapses: { count: allLapses.length, wakes: wakes.length, rewritten: sum(allLapses, (l) => l.rewritten), usd: sumUsd(allLapses, 'usd'), wakeUsd: sumUsd(wakes, 'usd'), successorUsd: sumUsd(wakes, 'successorUsd'), list: allLapses.slice(0, 50).map(({ ts, gapMs, ctx: c, wake, rewritten, usd, successorUsd, kind, agent, session }) => ({ ts, gapMs, ctx: c, wake, rewritten, usd: round(usd, 6), successorUsd: round(successorUsd, 6), kind, agent, session })) },
+    lapses: { count: allLapses.length, wakes: wakes.length, rewritten: sum(allLapses, (l) => l.rewritten), usd: sumUsd(allLapses, 'usd'), wakeUsd: sumUsd(wakes, 'usd'), successorUsd: sumUsd(wakes, 'successorUsd'), wakeRewritten: sum(wakes, (l) => l.rewritten), returns: returns.length, returnUsd: sumUsd(returns, 'usd'), list: allLapses.slice(0, 50).map(({ ts, gapMs, ctx: c, wake, rewritten, usd, successorUsd, kind, agent, session }) => ({ ts, gapMs, ctx: c, wake: wake && agent !== 'main', rewritten, usd: round(usd, 6), successorUsd: round(successorUsd, 6), kind, agent, session })) },
     ctxBands: { byKind: bandsByKind, above400kShare: requests.length ? round(above400 / requests.length, 4) : null },
     compactions: { transcript: comp.length, hookRecords: compactEvents, byTrigger: comp.reduce((m, c) => ((m[c.trigger || 'unknown'] = (m[c.trigger || 'unknown'] || 0) + 1), m), {}), refetchTokensMean: comp.length ? Math.round(sum(comp, (c) => c.refetchTokens) / comp.length) : null, list: comp.slice(0, 50), decisions: compactionDecisions },
     freshStarts: { agents: fresh.length, refetchTokensMean: fresh.length ? Math.round(sum(fresh, (a) => a.refetch.freshStart) / fresh.length) : null },

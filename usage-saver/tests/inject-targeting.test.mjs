@@ -61,7 +61,7 @@ test('inject.textFile replaces the built-in block byte for byte (trailing newlin
   assert.equal(out.hookSpecificOutput.additionalContext, body);
   const ev = injectEvents()[0];
   assert.equal(ev.source, 'textFile');
-  assert.equal(ev.file, file);
+  assert.equal(ev.file, path.basename(file), 'the base name only, never the path (round X2, Y3)');
   assert.equal(ev.chars, body.length);
   assert.equal(ev.textSha256, crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'), 'the runner can hash the file itself');
 });
@@ -310,4 +310,16 @@ test('F9: only PreCompact records a compaction; a re-injection during the compac
   now += 1000;
   assert.deepEqual(start({ agent_id: 'tm1' }), {}, 'the next wake gets nothing: PostCompact recorded nothing');
   assert.deepEqual(injectEvents().map((e) => e.action), ['injected', 'compaction-seen', 'injected', 'skip-repeat']);
+});
+
+test('round X2 Y3/Y4: the inject-text-file error and the injected event carry the base name of the file, and the error text no directory', () => {
+  packOn = true;
+  const missing = path.join(base, 'deep', 'dir', 'missing-notes.txt');
+  start({ agent_id: 'a1' }, { inject: { textFile: missing } });
+  const err = readEvents(data).filter((e) => e.component === 'error' && e.action === 'inject-text-file')[0];
+  assert.equal(err.file, 'missing-notes.txt');
+  assert.match(err.message, /ENOENT/);
+  assert.equal(err.message.includes(base), false, err.message);
+  assert.equal(err.message.includes('deep'), false, err.message);
+  assert.match(err.message, /missing-notes\.txt/, 'the base name stays');
 });

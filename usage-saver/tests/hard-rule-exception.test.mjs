@@ -36,16 +36,16 @@ async function start(f, e = headless, now = 1_000_000) {
 }
 const capSets = (sets) => sets.filter(([n]) => n === NAME);
 
-test('the exception is exactly one name and one value, the same in the code and in this test', () => {
-  assert.deepEqual({ ...lc.HARD_RULE_EXCEPTION }, { ...HARD_RULE_EXCEPTION });
-  assert.ok(Object.isFrozen(lc.HARD_RULE_EXCEPTION));
+test('the first exception is one name and one value, the same in the code and in this test; the second is the skill listing budget (two forbidden-named switches in all)', () => {
+  assert.deepEqual({ name: lc.HARD_RULE_EXCEPTIONS[0].name, value: lc.HARD_RULE_EXCEPTIONS[0].value }, { name: HARD_RULE_EXCEPTION.name, value: HARD_RULE_EXCEPTION.value });
+  assert.ok(Object.isFrozen(lc.HARD_RULE_EXCEPTIONS));
   const forbiddenNamed = lc.SWITCHES.filter((sw) => FORBIDDEN_ENV.test(sw.name));
-  assert.deepEqual(forbiddenNamed.map((sw) => sw.name), [NAME], 'the only forbidden-named switch');
+  assert.deepEqual(forbiddenNamed.map((sw) => sw.name), [NAME, 'SLASH_COMMAND_TOOL_CHAR_BUDGET'], 'the only forbidden-named switches');
   const sw = forbiddenNamed[0];
   assert.equal(sw.exception, true);
   assert.equal(sw.values(VALUE), true, 'its closed value set holds the one value');
   for (const v of BAD_VALUES) assert.equal(sw.values(v), false, `and nothing else: ${JSON.stringify(v)}`);
-  assert.equal(lc.SWITCHES.filter((x) => x.exception).length, 1, 'one exception');
+  assert.equal(lc.SWITCHES.filter((x) => x.exception).length, 2, 'two named exceptions');
   assert.equal(sw.knob, 'cache.midConvSystem');
   assert.equal(policy.isForbiddenName(sw.knob), false, 'the knob name carries no forbidden word');
   // The knob maps to the value or to nothing: keep -> nothing written, off -> the one value.

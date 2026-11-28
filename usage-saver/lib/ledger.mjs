@@ -12,7 +12,7 @@
 //   rotate advice      context line on the lead's next tool result after a big agent ended its turn
 //   spawn-size note    context line on an Agent result whose prompt names large existing files
 //   context note (G3)  one row appended to a RUNNING agent's own conversation ($.session.append)
-import { priceFor, TTL_MS, TTL_SLACK_MS, SUCCESSOR_TOKENS } from './telemetry.mjs';
+import { priceFor, shownModel, TTL_MS, TTL_SLACK_MS, SUCCESSOR_TOKENS } from './telemetry.mjs';
 
 export const LEDGER_SCHEMA = 1;
 // Agents kept per session (the oldest ended ones go first beyond it).
@@ -41,6 +41,11 @@ const ENDED = new Set(['completed', 'failed', 'killed']);
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
 const str = (v, max = 120) => (typeof v === 'string' && v !== '' ? v.slice(0, max) : null);
+// A model is kept by its normalised id (the price lookup normalises the same way); a cloud resource name never carries its account part in.
+const modelOf = (v) => {
+  const m = typeof v === 'string' && v !== '' ? shownModel(v.slice(0, 300)) : null;
+  return typeof m === 'string' ? m.slice(0, 80) : null;
+};
 const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f]/g, ' ');
 
 // ---------------------------------------------------------------- numbers as text
@@ -257,7 +262,7 @@ export function noteSpawn(ledger, e, r, kind, now) {
   const tid = typeof r.teammateId === 'string' && r.teammateId.includes('@') ? r.teammateId.slice(0, r.teammateId.indexOf('@')) : null;
   rec.name = str(tid, 80) || str(ev.name, 80) || rec.name;
   rec.type = str(ev.subagentType, 80) || rec.type;
-  rec.model = str(r.model, 80) || rec.model;
+  rec.model = modelOf(r.model) || rec.model;
   rec.parent = str(ev.parentAgentId, 80) || rec.parent || (ev.resume ? rec.parent : 'main');
   // B9 review F15: a short description only (the mirror file keeps it in plain text).
   rec.description = str(ev.description, MAX_DESCRIPTION) || rec.description;
@@ -276,7 +281,7 @@ export function noteRequestStart(ledger, id, e, now) {
   rec.pendingStart = now;
   markLive(rec, now);
   if (isObj(e)) {
-    if (typeof e.model === 'string') rec.model = rec.model || e.model.slice(0, 80);
+    if (typeof e.model === 'string') rec.model = rec.model || modelOf(e.model);
     if (typeof e.effort === 'string' || typeof e.effort === 'number') rec.effort = e.effort;
   }
   return rec;
@@ -290,7 +295,7 @@ export function noteRequestEnd(ledger, id, { u, model, stop, startMs, now, isTea
   const prev = { lastAt: rec.lastAt, ctx: rec.ctx, ttl: rec.ttl, stop: rec.lastStop };
   rec.inFlight = false;
   rec.pendingStart = null;
-  if (typeof model === 'string' && model !== '') rec.model = model.slice(0, 80);
+  if (typeof model === 'string' && model !== '') rec.model = modelOf(model) || rec.model;
   if (!u) {
     rec.status = 'idle';
     return { rec, lapsedWake: null };
@@ -347,7 +352,7 @@ export function noteList(ledger, list, now) {
     rec.type = str(a.type, 80) || rec.type;
     if (!rec.kind) rec.kind = a.kind === 'in_process_teammate' ? 'teammate' : null;
     if (a.kind === 'in_process_teammate') rec.kind = 'teammate';
-    rec.model = str(a.model, 80) || rec.model;
+    rec.model = modelOf(a.model) || rec.model;
     rec.description = rec.description || str(a.description, MAX_DESCRIPTION);
     rec.parent = rec.parent || str(a.parentId, 80) || null;
     const st = statusOf(a);
@@ -409,7 +414,7 @@ function cacheStateIdle(rec, now, ttl, idle) {
 }
 
 // The cost of waking the agent now (its whole context written to the cache again at its TTL's price) and of a
-// successor started from a handoff (B5's figure: 80k tokens written at the 1h price), from the one price table.
+// successor started from a handoff (B5's figure: 80k tokens written at the agent's own cache lifetime, as the wake is), from the one price table.
 export function wakeCosts(rec, prices) {
   // WP5 round 6a: wake and warm at the card of the context's size, the successor at the card of its 80k handoff
   const ctx = rec ? contextOf(rec) : 0;
@@ -417,7 +422,7 @@ export function wakeCosts(rec, prices) {
   if (!p) return { wakeUsd: null, successorUsd: null, warmUsd: null };
   const sp = priceFor(rec.model, prices, SUCCESSOR_TOKENS);
   const write = rec.ttl === '5m' ? p.cacheWrite5m : p.cacheWrite1h;
-  return { wakeUsd: (ctx * write) / 1e6, successorUsd: (SUCCESSOR_TOKENS * sp.cacheWrite1h) / 1e6, warmUsd: (ctx * p.cacheRead) / 1e6 };
+  return { wakeUsd: (ctx * write) / 1e6, successorUsd: (SUCCESSOR_TOKENS * (rec.ttl === '5m' ? sp.cacheWrite5m : sp.cacheWrite1h)) / 1e6, warmUsd: (ctx * p.cacheRead) / 1e6 };
 }
 
 // The kind a target's cell is evaluated with when the lead messages it: an ended subagent is resumed by the
@@ -646,7 +651,7 @@ export function agentRows(ledger, now, prices, written = null) {
       name: displayName(rec),
       kind: rec.kind || (rec.id === 'main' ? 'main' : null),
       type: rec.type,
-      model: rec.model,
+      model: shownModel(rec.model),
       effort: rec.effort,
       context: contextOf(rec),
       requests: rec.requests,
@@ -749,7 +754,7 @@ export function formatAgents(rows, meta = {}) {
   const lapsed = rows.filter((r) => r.id !== 'main' && r.cache === 'lapsed' && r.status !== 'running' && r.wakeShown !== false);
   if (lapsed.length) L.push(`lapsed: ${lapsed.map((r) => `${r.name} (${kTokens(r.context)}, wake ${dollars(r.wakeUsd)} vs successor ${dollars(r.successorUsd)}${r.handoff ? (r.handoffPending ? ', handoff file not written yet' : '') : ', no handoff file declared'})`).join('; ')}`);
   const t = ttlAdvice(rows);
-  if (t.advice) L.push(`cache TTL of agents: ${t.inForce.length ? t.inForce.join(', ') : 'not seen yet'}; advice ${t.advice} (${t.why})${t.ok ? ' - as in force' : ''}. The plugin never changes it: subagentPromptCacheTtl in settings or CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL.`);
+  if (t.advice) L.push(`cache TTL of agents: ${t.inForce.length ? t.inForce.join(', ') : 'not seen yet'}; advice ${t.advice} (${t.why})${t.ok ? ' - as in force' : ''}. The plugin sets it only where a rule asks for it (ttl.session: the standard profile's rule with agent teams on; ttl.main) and never over a value you set; you set it with subagentPromptCacheTtl in settings or CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL.`);
   L.push('A handoff file is declared by a line "Handoff file: <path>" in the spawn prompt or a message; /usage-saver:handoff <agent> prints a successor prompt. The plugin starts, stops and wakes no agent.');
   return L.join('\n');
 }
@@ -768,7 +773,7 @@ export const HANDOFF_PARTS = [
 export function successorPrompt(rec, now) {
   const n = displayName(rec);
   const h = rec.handoff;
-  const what = [rec.kind, rec.model].filter(Boolean).join(', ');
+  const what = [rec.kind, shownModel(rec.model)].filter(Boolean).join(', ');
   const L = [];
   L.push(`You continue the work of agent ${n}${what ? ` (${what})` : ''}, which stopped at about ${kTokens(contextOf(rec))} tokens of context. Start from its handoff, not from scratch, and do not repeat its reading.`);
   L.push('');

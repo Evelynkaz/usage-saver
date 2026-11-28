@@ -27,6 +27,38 @@ export function cardConfig(cfg, explicit, dataDir, cards = null) {
   }
 }
 
+// The step guard as the mod decides it at session start (the same pure function, hooks/mod.mjs `stepGuardOf`), for the views that
+// say what a session's window will be. `choice` is the window choice of the cell, `knobs` the cell's resolved knobs (their sources
+// decide whether the guard may act), `eff` the effective config (the learned or seed price step), `facts` the model's card facts
+// (the window Claude Code reported in an earlier session, the compaction offset). Returns { choice, state, step }; state is
+// 'off' (knob off, or the model has no step), 'teams' (agent teams on: the window is shared with teammates), 'same' (the guard
+// leaves the value as it is: the user's own window, a lower value, nobody asks), 'unknown' (the guard would act but the model's
+// window is not known yet: the mod decides at session start from the window Claude Code reports) or 'guarded' (`choice` is the
+// guarded one). Never throws.
+export function guardedChoice({ eff, model, knobs, choice, teams, facts }) {
+  const keep = (state, step = null) => ({ choice, state, step });
+  try {
+    const on = !!knobs && !!knobs['window.stepGuard'] && knobs['window.stepGuard'].value === 'on';
+    const step = typeof model === 'string' ? hints.stepOf(eff, model) : null;
+    if (!on || !step) return keep('off', step);
+    if (teams === true) return keep('teams', step);
+    const observed = facts && Number.isFinite(facts.window) && facts.window > 0 ? facts.window : null;
+    const probe = lifecycle.stepGuardWindow({
+      choice,
+      on: true,
+      lo: step.lo,
+      observed: observed === null ? 1000000 : observed,
+      offset: facts && Number.isFinite(facts.offset) ? facts.offset : null,
+      windowSource: knobs['window.tokens'] ? knobs['window.tokens'].source : undefined,
+      guardSource: knobs['window.stepGuard'].source,
+    });
+    if (!probe.guarded) return keep('same', step);
+    return observed === null ? keep('unknown', step) : { choice: probe, state: 'guarded', step };
+  } catch (e) {
+    return keep('off');
+  }
+}
+
 // The valid card files of a data folder (`[]` for none, a corrupt, oversized or unreadable file, or no folder).
 export function cardsOfDir(dataDir) {
   try {
@@ -303,11 +335,11 @@ export function componentLines(c, knobs = null) {
   const codeValue = knob('rules.code', c.rules.code);
   const codeFacts = rulesLib.CODE_FACTS[codeValue];
   const codeWord = c.rules.textFile || c.rules.text ? 'no effect (your own text replaces the block)' : codeFacts ? `${codeValue} (${codeFacts.lines} lines, ${codeFacts.chars} chars) in the base cell` : 'off';
-  L.push(`  C1 rules:   ${levers ? (c.rules.enabled ? 'on' : 'off') : off} (${text}; main session at SessionStart, agents at SubagentStart; ${c.rules.oncePerAgent ? 'once per agent, again after its compaction' : 'at every start'}; code lines: ${codeWord})`);
-  L.push(`  C2 outline: ${levers ? (c.shape.read.enabled ? 'on' : 'off') : off} (> ${c.shape.read.minLines} lines or > ${knob('shape.read.minChars', c.shape.read.minChars)} chars; ${c.shape.read.include.length} globs; never under ${c.shape.neverTrim.dirs.join('/, ')}/)`);
-  L.push(`  C3 spill:   ${levers ? (c.shape.bash.enabled ? 'on' : 'off') : off} (> ${knob('shape.bash.minChars', c.shape.bash.minChars)} chars in the base cell; head ${c.shape.bash.headLines}, tail ${c.shape.bash.tailLines}, up to ${c.shape.bash.maxEvidenceLines} evidence lines; source views ${c.shape.neverTrim.sourceViews === false ? 'spill like any output (shape.neverTrim.sourceViews false)' : 'never trimmed'}; never under ${c.shape.neverTrim.dirs.join('/, ')}/)`);
+  L.push(`  rules:   ${levers ? (c.rules.enabled ? 'on' : 'off') : off} (${text}; main session at SessionStart, agents at SubagentStart; ${c.rules.oncePerAgent ? 'once per agent, again after its compaction' : 'at every start'}; code lines: ${codeWord})`);
+  L.push(`  outline: ${levers ? (c.shape.read.enabled ? 'on' : 'off') : off} (> ${c.shape.read.minLines} lines or > ${knob('shape.read.minChars', c.shape.read.minChars)} chars; ${c.shape.read.include.length} globs; never under ${c.shape.neverTrim.dirs.join('/, ')}/)`);
+  L.push(`  spill:   ${levers ? (c.shape.bash.enabled ? 'on' : 'off') : off} (> ${knob('shape.bash.minChars', c.shape.bash.minChars)} chars in the base cell; head ${c.shape.bash.headLines}, tail ${c.shape.bash.tailLines}, up to ${c.shape.bash.maxEvidenceLines} evidence lines; source views ${c.shape.neverTrim.sourceViews === false ? 'spill like any output (shape.neverTrim.sourceViews false)' : 'never trimmed'}; never under ${c.shape.neverTrim.dirs.join('/, ')}/)`);
   const noPattern = typeof c.spawnGuard.agentNameRegex !== 'string' || c.spawnGuard.agentNameRegex === '';
-  L.push(`  C5 guard:   ${levers ? (core.safeMode(c) ? 'off (safe mode)' : !c.spawnGuard.enabled ? 'off' : noPattern ? 'off (no name pattern; the hunter pack sets one)' : 'on') : off}`);
+  L.push(`  guard:   ${levers ? (core.safeMode(c) ? 'off (safe mode)' : !c.spawnGuard.enabled ? 'off' : noPattern ? 'off (no name pattern; the hunter pack sets one)' : 'on') : off}`);
   return L;
 }
 
@@ -370,12 +402,15 @@ export function switchesView(r, pol, dataDir, env) {
   const c = r.config;
   let wants = {};
   let wantsNote;
+  let guardState = 'off';
+  const WINDOW_NAME = 'CLAUDE_CODE_AUTO_COMPACT_WINDOW';
   if (!core.leversOn(c)) wantsNote = `nothing (${c.disabled ? 'plugin disabled' : 'profile off'})`;
   else {
-    const teamsRaw = env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS;
-    const teams = typeof teamsRaw === 'string' ? /^(1|true)$/i.test(teamsRaw.trim()) : undefined;
+    const teams = core.teamsOn(env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS);
     const kind = hb ? (hb.isInteractive ? 'main-interactive' : 'main-headless') : 'main-interactive';
-    const cell = policy.makeCell({ model: hb ? hb.model : null, kind, teams }, cardConfig(c, r.explicit, dataDir));
+    const cards = cardsOfDir(dataDir);
+    const eff = cardConfig(c, r.explicit, dataDir, cards);
+    const cell = policy.makeCell({ model: hb ? hb.model : null, kind, teams }, eff);
     const res = policy.resolveCell({ cell, cfg: c, defaults: r.defaults, explicit: r.explicit, shipped: pol.shipped, overlay: pol.overlay });
     const tcell = lifecycle.teammateWindowCell(c);
     let teammateKnobs = null;
@@ -383,16 +418,24 @@ export function switchesView(r, pol, dataDir, env) {
       const tr = policy.resolveCell({ cell: tcell, cfg: c, defaults: r.defaults, explicit: r.explicit, shipped: pol.shipped, overlay: pol.overlay });
       if (tr.active) teammateKnobs = tr.knobs;
     }
-    const w = lifecycle.windowChoice({ mainCell: cell, mainKnobs: res.knobs, teams, teammateKnobs });
+    const w0 = lifecycle.windowChoice({ mainCell: cell, mainKnobs: res.knobs, teams, teammateKnobs });
+    // the step guard, decided the way the mod decides it at session start (the same pure function)
+    const key = modelcard.cardKey(cell.model);
+    const card = key ? cards.find((x) => x.key === key) || null : null;
+    const g = guardedChoice({ eff, model: cell.model, knobs: res.knobs, choice: w0, teams, facts: modelcard.cardFacts(card) });
+    guardState = g.state;
+    const w = g.choice;
     const knobs = { ...res.knobs, 'window.tokens': { value: w.value, source: w.rule || 'none' } };
     if (!res.active) wantsNote = `nothing (${res.inactiveReason})`;
     else for (const d of lifecycle.desiredSwitches(knobs)) wants[d.name] = d.value;
     if (!wantsNote) wantsNote = Object.keys(wants).length ? Object.entries(wants).map(([n, v]) => `${n}=${v}`).join(', ') : 'nothing';
-    wantsNote += ` (cell: ${cell.model || 'model unknown'}, ${kind}${teams ? ', agent teams' : ''}; window: ${w.reason})`;
+    const guardNote = g.state === 'teams' ? '; the step guard is not applied with agent teams on: the window is shared with teammates' : g.state === 'unknown' ? '; the step guard decides at session start from the window Claude Code reports' : '';
+    wantsNote += ` (cell: ${cell.model || 'model unknown'}, ${kind}${teams ? ', agent teams' : ''}; window: ${w.reason}${guardNote})`;
   }
   L.push(`  the config now asks for: ${wantsNote}`);
   if (pid && hb) {
-    const differ = lifecycle.SWITCH_NAMES.filter((n) => (inForce[n] !== undefined ? inForce[n] : undefined) !== (wants[n] !== undefined ? wants[n] : undefined) && !(rec[n] && ['respect', 'inherited'].includes(rec[n].action)));
+    // (a window the step guard will still decide is not compared: the mod's value is not known here)
+    const differ = lifecycle.SWITCH_NAMES.filter((n) => (inForce[n] !== undefined ? inForce[n] : undefined) !== (wants[n] !== undefined ? wants[n] : undefined) && !(rec[n] && ['respect', 'inherited'].includes(rec[n].action)) && !(n === WINDOW_NAME && guardState === 'unknown'));
     if (differ.length) L.push(`  differs: ${differ.join(', ')}. A running process keeps what its start decided; the next Claude Code process applies the config. ${SWITCHES_STAY_NOTE.replace(/^note: /, '')}`);
     else L.push('  no difference');
   }
@@ -549,29 +592,59 @@ export function modelLines({ flags, cell, eff, cards, r, pol, env }) {
   const gate = key ? modelcard.stubGate(key, eff, card, null) : { ok: false };
   const stub = failed.length ? `failed on ${failed.join(', ')}` : gate.ok ? (gate.reason === 'extra' ? 'your stubModelsExtra' : 'probed') : 'not probed: native summary only';
   const keep = p ? `priced (${psrc === 'none' ? 'seed' : psrc})` : cardState === 'cc-default' || k.price === false || k.window === false || k.label === false ? 'no price: no ping' : modelcard.boundAllowed(facts) ? 'price-page bound (Claude Code prices it)' : 'price-page bound once Claude Code prices it';
-  L.push(`gates: stub answer ${stub}; keep-alive ${keep}; session window ${sessionWindowText({ flags, eff, r, pol, env })}`);
+  L.push(`gates: stub answer ${stub}; keep-alive ${keep}; session window ${sessionWindowText({ flags, eff, r, pol, env, facts })}`);
+  const sg = stepGuardLine({ flags, eff, r, pol, env, facts });
+  if (sg) L.push(sg);
   return L;
 }
 
 // The session window the policy asks for this model as a main session (kind from `--kind` when it is a main kind, else
 // main-interactive; agent teams from `--teams`): "<N> (<rule>)" or "none: <why>".
-function sessionWindowText({ flags, eff, r, pol, env }) {
+function sessionWindowText({ flags, eff, r, pol, env, facts }) {
   try {
-    const kind = typeof flags.kind === 'string' && policy.KINDS.includes(flags.kind) && flags.kind.startsWith('main') ? flags.kind : 'main-interactive';
-    const teams = flags.teams === true;
-    const { cell } = cellFromFlags({ ...flags, kind, teams: teams || undefined }, eff, env);
-    const res = policy.resolveCell({ cell, cfg: r.config, defaults: r.defaults, explicit: r.explicit, shipped: pol.shipped, overlay: pol.overlay });
-    if (!res.active) return `none: ${res.inactiveReason}`;
-    let teammateKnobs = null;
-    const tcell = teams ? lifecycle.teammateWindowCell(r.config) : null;
-    if (tcell) {
-      const tr = policy.resolveCell({ cell: tcell, cfg: r.config, defaults: r.defaults, explicit: r.explicit, shipped: pol.shipped, overlay: pol.overlay });
-      if (tr.active) teammateKnobs = tr.knobs;
-    }
-    const w = lifecycle.windowChoice({ mainCell: cell, mainKnobs: res.knobs, teams, teammateKnobs });
+    const x = sessionWindowOf({ flags, eff, r, pol, env, facts });
+    if (x.inactive) return `none: ${x.inactive}`;
+    const w = x.g.choice;
     return typeof w.value === 'number' ? `${w.value} (${w.rule || 'the policy'})` : `none: ${w.reason}`;
   } catch (e) {
     return 'none: not resolved';
+  }
+}
+
+// The window choice of the cell the flags describe, with the step guard decided as the mod decides it: { inactive } (the
+// reason the cell is inactive), or { w0 (the policy's choice), g (guardedChoice) }.
+function sessionWindowOf({ flags, eff, r, pol, env, facts }) {
+  const kind = typeof flags.kind === 'string' && policy.KINDS.includes(flags.kind) && flags.kind.startsWith('main') ? flags.kind : 'main-interactive';
+  const teams = flags.teams === true;
+  const { cell } = cellFromFlags({ ...flags, kind, teams: teams || undefined }, eff, env);
+  const res = policy.resolveCell({ cell, cfg: r.config, defaults: r.defaults, explicit: r.explicit, shipped: pol.shipped, overlay: pol.overlay });
+  if (!res.active) return { inactive: res.inactiveReason };
+  let teammateKnobs = null;
+  const tcell = teams ? lifecycle.teammateWindowCell(r.config) : null;
+  if (tcell) {
+    const tr = policy.resolveCell({ cell: tcell, cfg: r.config, defaults: r.defaults, explicit: r.explicit, shipped: pol.shipped, overlay: pol.overlay });
+    if (tr.active) teammateKnobs = tr.knobs;
+  }
+  const w0 = lifecycle.windowChoice({ mainCell: cell, mainKnobs: res.knobs, teams, teammateKnobs });
+  return { w0, g: guardedChoice({ eff, model: cell.model, knobs: res.knobs, choice: w0, teams, facts }) };
+}
+
+// The one line of `profile cell` about the step guard, for a model whose price step is known (else null): the guarded window,
+// or why the guard leaves the window alone, or that the mod decides it at session start.
+function stepGuardLine({ flags, eff, r, pol, env, facts }) {
+  try {
+    const x = sessionWindowOf({ flags, eff, r, pol, env, facts });
+    if (x.inactive) return null;
+    const { g, w0 } = x;
+    if (!g.step) return null;
+    const at = `price step ${Math.round(g.step.lo / 1000)}k prompt tokens`;
+    if (g.state === 'guarded') return `step guard: window ${g.choice.value} (${at}: compaction fires 8000 tokens below it; the policy alone would give ${typeof w0.value === 'number' ? w0.value : 'none'})`;
+    if (g.state === 'unknown') return `step guard: on (${at}); the window of this model is not learned yet: it decides at session start from the window Claude Code reports`;
+    if (g.state === 'teams') return `step guard: not applied with agent teams on: the window is shared with teammates (${at})`;
+    if (g.state === 'same') return `step guard: on (${at}), and it leaves the window as it is: ${typeof w0.value === 'number' ? w0.value : 'none'} (yours, or lower than the guard's, or nobody asks for one)`;
+    return `step guard: off for this cell (${at}; knob window.stepGuard)`;
+  } catch (e) {
+    return null;
   }
 }
 
@@ -612,7 +685,7 @@ function readOverlay(file) {
   } catch (e) {
     if (e.code !== 'ENOENT') throw new Error(`cannot read ${file}: ${e.code || e.message}`);
   }
-  if (text === null || text.trim() === '') return { version: 1, description: 'Per-cell overrides of the user (usage-saver policy overlay); rules apply after the profile, later wins.', rules: [] };
+  if (text === null || text.trim() === '') return { version: 1, description: 'Your per-cell overrides (usage-saver policy overlay); rules apply after the profile, later wins.', rules: [] };
   const p = core.parseJsonText(text);
   if (p.error || !isObj(p.value) || !Array.isArray(p.value.rules)) throw new Error(`${file} is not a policy file (${p.error || 'no rules list'}); fix or remove it first`);
   return p.value;
@@ -661,8 +734,7 @@ export function thresholdWindow(r, pol, env) {
   const c = r && r.config;
   if (!c || !core.leversOn(c)) return null;
   try {
-    const teamsRaw = env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS;
-    const teams = typeof teamsRaw === 'string' ? /^(1|true)$/i.test(teamsRaw.trim()) : undefined;
+    const teams = core.teamsOn(env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS);
     const cell = policy.makeCell({ model: null, kind: 'main-interactive', teams }, c);
     const res = policy.resolveCell({ cell, cfg: c, defaults: r.defaults, explicit: r.explicit, shipped: pol.shipped, overlay: pol.overlay });
     const tcell = lifecycle.teammateWindowCell(c);
